@@ -149,6 +149,7 @@ async function act(a,id=''){
  if(a==='phone'||a==='sipuni-call')return sipuniCall(id);
  if(a==='sipuni-open')return sipuniOpen(id);
  if(a==='sipuni-lead')return sipuniLead(id);
+ if(a==='sipuni-dismiss')return sipuniDismiss(id);
  if(a==='sipuni-test')return sipuniTest();
  if(a==='contact'){const c=vc().find(c=>c.id===id);if(!c)throw Error('Нет доступа');return modal('Следующий контакт',field('Что сделать','next',c.next,'text',true)+field('Когда','when',c.when?.slice(0,16)||'','datetime-local',true),'Сохранить',fd=>{c.next=fd.get('next');c.when=fd.get('when');c.notes.unshift('Следующий шаг: '+c.next);toast('Контакт запланирован')})}
  if(a==='add-stage'||a==='rename-stage')return stageForm(a==='rename-stage'?id:'');

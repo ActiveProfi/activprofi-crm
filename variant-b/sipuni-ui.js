@@ -43,7 +43,8 @@ function sipuniBanner() {
     parts.push(`<div class="inbox-banner"><strong>Пропущенный звонок: ${esc(item.name)}, ${esc(item.phone)}</strong> <button type="button" class="btn" data-action="sipuni-open" data-id="${esc(item.clientId)}">Открыть карточку</button></div>`);
   }
   for (const item of sipuniStatus.unknown) {
-    parts.push(`<div class="inbox-banner"><strong>Неизвестный номер ${esc(item.phone)}.</strong> Можно завести новый лид. <button type="button" class="btn" data-action="sipuni-lead" data-id="${esc(item.digits)}">Создать лид</button></div>`);
+    const dismiss = u().role === 'admin' ? `<button type="button" class="btn" data-action="sipuni-dismiss" data-id="${esc(item.digits)}" title="Удалить" aria-label="Удалить">×</button>` : '';
+    parts.push(`<div class="inbox-banner"><strong>Неизвестный номер ${esc(item.phone)}.</strong> Можно завести новый лид. <button type="button" class="btn" data-action="sipuni-lead" data-id="${esc(item.digits)}">Создать лид</button>${dismiss}</div>`);
   }
   return parts.join('');
 }
@@ -76,6 +77,17 @@ async function sipuniOpen(id) {
   await sipuniApi('/api/sipuni/seen', {clientId: id}).catch(() => {});
   await loadSipuni();
   render();
+}
+
+async function sipuniDismiss(digits) {
+  if (u().role !== 'admin') throw Error('Удалить неизвестный номер может администратор');
+  const offer = sipuniStatus.unknown.find(item => item.digits === digits);
+  const phone = offer?.phone || digits;
+  if (!window.confirm('Удалить неизвестный номер ' + phone + '? Лид создан не будет.')) return;
+  await sipuniApi('/api/sipuni/unknown', {phone: digits});
+  await loadSipuni();
+  render();
+  toast('Номер убран из списка');
 }
 
 function sipuniLead(digits) {
