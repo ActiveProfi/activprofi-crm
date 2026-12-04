@@ -206,10 +206,12 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
         putNote(client, {...call, phone, recordId: saved?.record_id || '', recordUrl: saved?.record_url || '', duration: saved?.duration || 0, status: saved?.status || call.status}, client.phone || showPhone(phone));
         notes = true;
       } else if (call.direction === 'in' && phone.length >= 10) {
-        const known = db.get('SELECT client_id FROM sipuni_unknown WHERE phone = ?', phone);
-        if (!known?.client_id) {
+        const known = db.get('SELECT client_id, dismissed_at FROM sipuni_unknown WHERE phone = ?', phone);
+        const callAt = call.at || new Date().toISOString();
+        const stillDismissed = known && !known.client_id && known.dismissed_at && callAt <= known.dismissed_at;
+        if (!known?.client_id && !stillDismissed) {
           const assignee = unknownAssignee(state, call.extension, agent);
-          db.run('INSERT INTO sipuni_unknown (phone, call_id, at, client_id, assignee) VALUES (?, ?, ?, ?, ?) ON CONFLICT(phone) DO UPDATE SET call_id = excluded.call_id, at = excluded.at, assignee = CASE WHEN sipuni_unknown.client_id = \'\' THEN excluded.assignee ELSE sipuni_unknown.assignee END', phone, call.callId, call.at || new Date().toISOString(), '', assignee);
+          db.run('INSERT INTO sipuni_unknown (phone, call_id, at, client_id, assignee, dismissed_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(phone) DO UPDATE SET call_id = excluded.call_id, at = excluded.at, dismissed_at = \'\', assignee = CASE WHEN sipuni_unknown.client_id = \'\' THEN excluded.assignee ELSE sipuni_unknown.assignee END', phone, call.callId, callAt, '', assignee, '');
           if (missed && !prior?.missed) {
             const event = notify.missedCall({ownerId: '', dutyUserId: assignee || state.desk?.dutyUserId || '', name: '', phone: showPhone(phone), clientId: ''});
             if (event) events = [event];
@@ -434,9 +436,21 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
       if (!own && !M.has(state, actor, 'clients.all')) continue;
       missed.push({clientId: client.id, name: client.name, phone: client.phone || showPhone(row.phone), at: row.at});
     }
-    const unknownRows = db.all(`SELECT phone, at, assignee FROM sipuni_unknown WHERE client_id = '' ORDER BY at DESC LIMIT 20`);
+    const unknownRows = db.all(`SELECT phone, at, assignee FROM sipuni_unknown WHERE client_id = '' AND dismissed_at = '' ORDER BY at DESC LIMIT 20`);
     const unknown = M.onProbation(actor) ? [] : unknownRows.filter(row => actor.role === 'admin' || actor.role === 'rop' || row.assignee === actor.id).map(row => ({phone: showPhone(row.phone), digits: row.phone, at: row.at}));
     return {configured: configured(), extension: String(actor.sipuniExtension || ''), message: configured() ? '' : OFF, revision: store.revision(db), missed, unknown};
+  }
+
+  function dismissUnknown(sessionUser, phoneRaw) {
+    const phone = normalizePhone(phoneRaw);
+    if (!phone || phone.length < 10) throw new HttpError(400, 'Некорректный телефон');
+    const state = store.load(db);
+    const actor = state.users.find(item => item.id === sessionUser.id) || sessionUser;
+    if (actor.role !== 'admin') throw new HttpError(403, 'Удалить неизвестный номер может администратор');
+    const row = db.get('SELECT phone, client_id FROM sipuni_unknown WHERE phone = ?', phone);
+    if (!row || row.client_id) throw new HttpError(404, 'Этот номер уже разобрали');
+    db.run('UPDATE sipuni_unknown SET dismissed_at = ? WHERE phone = ?', new Date().toISOString(), phone);
+    return {ok: true};
   }
 
   function seen(sessionUser, clientId) {
@@ -527,7 +541,7 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
     timer = null;
   }
 
-  return {configured, ingest, importCsv, pull, callClient, test, feed, seen, createLead, recordFor, start, stop, memory, sign, OFF};
+  return {configured, ingest, importCsv, pull, callClient, test, feed, seen, dismissUnknown, createLead, recordFor, start, stop, memory, sign, OFF};
 }
 
 module.exports = {createSipuni, sign, parseCsv, OFF, normalizePhone, showPhone, STATS_ORDER};

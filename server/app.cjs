@@ -711,6 +711,11 @@ async function route(req, res, db, cfg) {
     const body = await readJson(req, 8 * 1024);
     return send(res, 200, sipuniByDb.get(db).seen(session.user, body.clientId));
   }
+  if (pathname === '/api/sipuni/unknown' && method === 'POST') {
+    const session = requireUser(db, req);
+    const body = await readJson(req, 8 * 1024);
+    return send(res, 200, sipuniByDb.get(db).dismissUnknown(session.user, body.phone || body.digits));
+  }
   if (pathname === '/api/sipuni/lead' && method === 'POST') {
     const session = requireUser(db, req);
     const body = await readJson(req, 16 * 1024);

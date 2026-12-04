@@ -286,6 +286,7 @@ function migrate(db) {
   if (!sipuni) db.run('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', '005-sipuni', new Date().toISOString());
   const unknownColumns = db.all('PRAGMA table_info(sipuni_unknown)').map(column => column.name);
   if (unknownColumns.length && !unknownColumns.includes('assignee')) db.exec("ALTER TABLE sipuni_unknown ADD COLUMN assignee TEXT NOT NULL DEFAULT ''");
+  if (unknownColumns.length && !unknownColumns.includes('dismissed_at')) db.exec("ALTER TABLE sipuni_unknown ADD COLUMN dismissed_at TEXT NOT NULL DEFAULT ''");
   db.exec(`
     CREATE TABLE IF NOT EXISTS kp_files (
       id TEXT PRIMARY KEY,

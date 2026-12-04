@@ -264,3 +264,55 @@ test('one Sipuni extension belongs to one employee', async () => {
     await app.close();
   }
 });
+
+test('only admin can dismiss an unknown number, and the stats poll does not bring the same call back', async () => {
+  const databasePath = baseDb('');
+  const prep = openDatabase(databasePath);
+  const state = store.load(prep);
+  state.users.push({id: 'rop', name: 'Ирина', role: 'rop', active: true, login: 'irina'});
+  store.save(prep, state, {passwords: {rop: hashPassword('irina-pass-1')}});
+  prep.close();
+  const app = await start({host: '127.0.0.1', port: 0, databasePath, seedDemo: false, adminLogin: 'admin', adminPassword: 'admin-pass-1', adminName: 'Админ', sessionDays: 2, cookieSecure: false, telegramMock: true, telegramPoll: false, telegramBotToken: '', sipuniUser: '012345', sipuniSecret: 'test-secret', sipuniMock: true, sipuniSync: false});
+  try {
+    const oldCsv = [
+      'Тип;Статус;Время;Откуда;Куда;Кто ответил;ID заказа звонка;Запись существует',
+      'Входящий;Не отвечен;23.11.2026 10:00:00;79005550001;74232025881;;ord-old;0',
+    ].join('\n');
+    assert.equal(app.sipuni.importCsv(oldCsv).imported, 1);
+    const admin = await login(app.port, 'admin', 'admin-pass-1');
+    const elena = await login(app.port, 'elena', 'elena-pass-1');
+    const irina = await login(app.port, 'irina', 'irina-pass-1');
+    const before = await request(app.port, 'GET', '/api/sipuni', {cookie: admin, headers: browser});
+    assert.equal(before.json.unknown.length, 1);
+    assert.equal(before.json.unknown[0].digits, '79005550001');
+    const sales = await request(app.port, 'POST', '/api/sipuni/unknown', {cookie: elena, headers: browser, body: {phone: '79005550001'}});
+    assert.equal(sales.status, 403);
+    const rop = await request(app.port, 'POST', '/api/sipuni/unknown', {cookie: irina, headers: browser, body: {phone: '79005550001'}});
+    assert.equal(rop.status, 403);
+    const bare = await request(app.port, 'POST', '/api/sipuni/unknown', {cookie: admin, body: {phone: '79005550001'}});
+    assert.equal(bare.status, 403);
+    const dismissed = await request(app.port, 'POST', '/api/sipuni/unknown', {cookie: admin, headers: browser, body: {phone: '79005550001'}});
+    assert.equal(dismissed.status, 200, JSON.stringify(dismissed.json));
+    const hidden = await request(app.port, 'GET', '/api/sipuni', {cookie: admin, headers: browser});
+    assert.equal(hidden.json.unknown.length, 0);
+    assert.equal(app.sipuni.importCsv(oldCsv).imported, 1);
+    const revived = await request(app.port, 'GET', '/api/sipuni', {cookie: admin, headers: browser});
+    assert.equal(revived.json.unknown.length, 0);
+    const calls = openDatabase(databasePath);
+    assert.equal(calls.get('SELECT COUNT(*) AS n FROM sipuni_calls WHERE phone = ?', '79005550001').n, 1);
+    calls.close();
+    const newer = [
+      'Тип;Статус;Время;Откуда;Куда;Кто ответил;ID заказа звонка;Запись существует',
+      'Входящий;Не отвечен;06.12.2026 12:00:00;79005550001;74232025881;;ord-new;0',
+    ].join('\n');
+    assert.equal(app.sipuni.importCsv(newer).imported, 1);
+    const again = await request(app.port, 'GET', '/api/sipuni', {cookie: admin, headers: browser});
+    assert.equal(again.json.unknown.length, 1);
+    assert.equal(again.json.unknown[0].digits, '79005550001');
+    const history = openDatabase(databasePath);
+    assert.equal(history.get('SELECT COUNT(*) AS n FROM sipuni_calls WHERE phone = ?', '79005550001').n, 2);
+    history.close();
+  } finally {
+    await app.close();
+  }
+});
