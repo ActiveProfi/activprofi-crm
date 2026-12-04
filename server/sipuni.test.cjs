@@ -219,3 +219,48 @@ test('admin saves the employee Sipuni extension', async () => {
     await app.close();
   }
 });
+
+test('statistics link calls to the person whose extension answered, and one worker gets all unknown calls', async () => {
+  const databasePath = baseDb('');
+  const app = await start({host: '127.0.0.1', port: 0, databasePath, seedDemo: false, adminLogin: 'admin', adminPassword: 'admin-pass-1', adminName: 'Админ', sessionDays: 2, cookieSecure: false, telegramMock: true, telegramPoll: false, telegramBotToken: '', sipuniUser: '012345', sipuniSecret: 'test-secret', sipuniWebhookToken: 'hook-test-key', sipuniMock: true, sipuniSync: false});
+  try {
+    const csv = [
+      'Тип;Статус;Время;Схема;Исходящая линия;Откуда;Куда;Кто ответил;Длительность звонка, сек;Длительность разговора, сек;ID записи;ID заказа звонка;Запись существует',
+      'Входящий;Отвечен;23.11.2026 10:00:00;Владивосток 423;;79001110001;74232025881;202;40;35;rec.a;;1',
+      'Входящий;Не отвечен;23.11.2026 10:05:00;Владивосток 423;;79001110002;74232025881;;24;;rec.b;;0',
+      'Исходящий;Отвечен;23.11.2026 11:00:00;;423;202;79990000001;;80;70;rec.c;;1',
+    ].join('\n');
+    assert.equal(app.sipuni.importCsv(csv).imported, 3);
+    const db = openDatabase(databasePath);
+    const rows = Object.fromEntries(db.all('SELECT call_id, phone, extension, owner_id FROM sipuni_calls').map(row => [row.phone, row]));
+    assert.equal(rows['79001110001'].extension, '202');
+    assert.equal(rows['79001110001'].owner_id, 'sales2');
+    assert.equal(rows['79001110002'].extension, '');
+    assert.equal(rows['79990000001'].extension, '202');
+    const unknown = Object.fromEntries(db.all('SELECT phone, assignee FROM sipuni_unknown').map(row => [row.phone, row.assignee]));
+    assert.equal(unknown['79001110001'], 'sales2');
+    assert.equal(unknown['79001110002'], 'sales2');
+    db.close();
+    const oleg = await login(app.port, 'oleg', 'oleg-pass-1');
+    const feed = await request(app.port, 'GET', '/api/sipuni', {cookie: oleg, headers: browser});
+    assert.equal(feed.json.unknown.length, 2);
+  } finally {
+    await app.close();
+  }
+});
+
+test('one Sipuni extension belongs to one employee', async () => {
+  const databasePath = baseDb('201');
+  const app = await start({host: '127.0.0.1', port: 0, databasePath, seedDemo: false, adminLogin: 'admin', adminPassword: 'admin-pass-1', adminName: 'Админ', sessionDays: 2, cookieSecure: false, telegramMock: true, telegramPoll: false, telegramBotToken: '', sipuniUser: '012345', sipuniSecret: 'test-secret', sipuniMock: true, sipuniSync: false});
+  try {
+    const admin = await login(app.port, 'admin', 'admin-pass-1');
+    const ws = await request(app.port, 'GET', '/api/workspace', {cookie: admin, headers: browser});
+    const draft = structuredClone(ws.json.state);
+    draft.users.find(user => user.id === 'sales').sipuniExtension = '202';
+    const saved = await request(app.port, 'PUT', '/api/workspace', {cookie: admin, headers: browser, body: {revision: ws.json.revision, state: draft}});
+    assert.equal(saved.status, 409, JSON.stringify(saved.json));
+    assert.match(saved.json.error, /уже записан/);
+  } finally {
+    await app.close();
+  }
+});

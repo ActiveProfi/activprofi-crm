@@ -100,6 +100,14 @@ function parseCsv(text) {
   });
 }
 
+// Внутренний номер из ячейки отчёта: «202», «Виктор (202)». Если в ячейке городской или мобильный номер, это не внутренний.
+function extensionOf(text) {
+  const value = String(text || '');
+  if (value.replace(/\D/g, '').length >= 9) return '';
+  const match = value.match(/(?<!\d)\d{2,8}(?!\d)/);
+  return match ? match[0] : '';
+}
+
 function cell(row, pattern) {
   const key = Object.keys(row).find(name => pattern.test(name));
   return key ? row[key] : '';
@@ -169,7 +177,8 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
       }
       const client = call.clientId ? state.clients.find(item => item.id === call.clientId) : matchClient(state, phone);
       const clientId = client?.id || '';
-      const ownerId = client?.ownerId || call.ownerId || '';
+      const agent = findAgent(state, call.extension, call.agentText);
+      const ownerId = client?.ownerId || call.ownerId || agent?.id || '';
       const missed = call.direction === 'in' && call.status !== 'отвечен' && call.status !== 'идёт' && call.status !== 'заказан' ? 1 : 0;
       const prior = db.get('SELECT missed FROM sipuni_calls WHERE call_id = ?', call.callId);
       if (call.replaces) db.run('DELETE FROM sipuni_calls WHERE call_id = ?', call.replaces);
@@ -199,7 +208,7 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
       } else if (call.direction === 'in' && phone.length >= 10) {
         const known = db.get('SELECT client_id FROM sipuni_unknown WHERE phone = ?', phone);
         if (!known?.client_id) {
-          const assignee = unknownAssignee(state, call.extension);
+          const assignee = unknownAssignee(state, call.extension, agent);
           db.run('INSERT INTO sipuni_unknown (phone, call_id, at, client_id, assignee) VALUES (?, ?, ?, ?, ?) ON CONFLICT(phone) DO UPDATE SET call_id = excluded.call_id, at = excluded.at, assignee = CASE WHEN sipuni_unknown.client_id = \'\' THEN excluded.assignee ELSE sipuni_unknown.assignee END', phone, call.callId, call.at || new Date().toISOString(), '', assignee);
           if (missed && !prior?.missed) {
             const event = notify.missedCall({ownerId: '', dutyUserId: assignee || state.desk?.dutyUserId || '', name: '', phone: showPhone(phone), clientId: ''});
@@ -233,9 +242,37 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
     client.recordRev = (Number(client.recordRev) || 1) + 1;
   }
 
-  function unknownAssignee(state, extension) {
-    const byLine = (state.users || []).find(item => String(item.sipuniExtension || '') === String(extension || '') && item.active !== false && !M.onProbation(item));
+  function activeCaller(item) {
+    return item.active !== false && !M.onProbation(item);
+  }
+
+  // Сотрудник, у которого в карточке записан этот внутренний номер (или, если номера нет, чьё имя указано в отчёте).
+  function findAgent(state, extension, agentText = '') {
+    const ext = String(extension || '').trim();
+    const users = (state.users || []).filter(activeCaller);
+    if (ext) {
+      const byExt = users.find(item => String(item.sipuniExtension || '').trim() === ext);
+      if (byExt) return byExt;
+    }
+    const name = String(agentText || '').trim().toLowerCase();
+    if (name.length >= 3) {
+      const matches = users.filter(item => String(item.name || '').trim().toLowerCase() === name || (String(item.name || '').trim().length >= 3 && name.includes(String(item.name).trim().toLowerCase())));
+      if (matches.length === 1) return matches[0];
+    }
+    return null;
+  }
+
+  // Если принимает звонки один человек (менеджер или РОП с внутренним номером), всё идёт к нему.
+  function soleCaller(state) {
+    const takers = (state.users || []).filter(item => activeCaller(item) && ['sales', 'rop'].includes(item.role) && String(item.sipuniExtension || '').trim());
+    return takers.length === 1 ? takers[0] : null;
+  }
+
+  function unknownAssignee(state, extension, agent = null) {
+    const byLine = agent || findAgent(state, extension);
     if (byLine) return byLine.id;
+    const sole = soleCaller(state);
+    if (sole) return sole.id;
     const duty = (state.users || []).find(item => item.id === state.desk?.dutyUserId && item.active !== false && !M.onProbation(item));
     if (duty) return duty.id;
     const pool = (state.users || []).filter(item => item.active !== false && !M.onProbation(item) && ['sales', 'rop', 'admin'].includes(item.role));
@@ -290,7 +327,11 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
       if (direction === 'internal') continue;
       const phone = direction === 'in' ? from : to;
       if (phone.length < 10) continue;
-      const extension = direction === 'in' ? to : from;
+      // В отчёте «Куда» у входящего — городской номер. Внутренний номер указан в колонке «Кто ответил», у исходящего — в «Откуда».
+      const answerCell = cell(row, /^кто ответил$/);
+      const fromCell = cell(row, /^откуда$/);
+      const extension = direction === 'in' ? (extensionOf(answerCell) || (to.length < 9 ? to : '')) : (extensionOf(fromCell) || (from.length < 9 ? from : ''));
+      const agentText = direction === 'in' ? (extensionOf(answerCell) ? '' : answerCell) : (extensionOf(fromCell) ? '' : fromCell);
       const status = answered(cell(row, /^статус$/)) ? 'отвечен' : (direction === 'in' ? 'не отвечен' : 'не отвечен');
       const recordId = cell(row, /id записи/);
       const exists = cell(row, /запись существует/);
@@ -303,6 +344,7 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
         duration: parseDuration(cell(row, /длительность разговора/) || cell(row, /длительность звонка/)),
         phone,
         extension: extension.slice(0, 8),
+        agentText: String(agentText || '').slice(0, 80),
         at: parseStamp(cell(row, /^время$/)),
         recordId: keepRecord ? recordId.slice(0, 80) : '',
         recordUrl: '',
