@@ -167,10 +167,30 @@ function staticPath(urlPath) {
   return target;
 }
 
+function fileEtag(data) {
+  return '"' + crypto.createHash('sha1').update(data).digest('hex') + '"';
+}
+
+function etagMatches(header, etag) {
+  return String(header || '').split(',').some(part => {
+    const token = part.trim();
+    return token === '*' || token === etag || token === 'W/' + etag;
+  });
+}
+
 async function route(req, res, db, cfg) {
   const url = new URL(req.url, 'http://localhost');
   const method = req.method || 'GET';
   const pathname = url.pathname;
+  const api = pathname === '/api' || pathname.startsWith('/api/');
+
+  // Форма входа без скрипта не должна разбирать пароль и ставить куку. Просто вернуть на главную.
+  if (method === 'POST' && !api) {
+    res.writeHead(303, {Location: '/', 'Cache-Control': 'no-store', 'Content-Length': 0});
+    res.end();
+    req.resume();
+    return;
+  }
 
   if (pathname === '/api/health' && method === 'GET') return send(res, 200, {ok: true});
 
@@ -747,7 +767,18 @@ async function route(req, res, db, cfg) {
       return res.end('Не найдено');
     }
     const data = fs.readFileSync(file);
-    res.writeHead(method === 'HEAD' ? 200 : 200, {'Content-Type': types[path.extname(file)], 'Content-Length': data.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'});
+    const type = types[path.extname(file)];
+    if (path.extname(file) === '.html') {
+      res.writeHead(200, {'Content-Type': type, 'Content-Length': data.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'});
+      return res.end(method === 'HEAD' ? undefined : data);
+    }
+    const etag = fileEtag(data);
+    const headers = {ETag: etag, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff'};
+    if (etagMatches(req.headers['if-none-match'], etag)) {
+      res.writeHead(304, headers);
+      return res.end();
+    }
+    res.writeHead(200, {...headers, 'Content-Type': type, 'Content-Length': data.length});
     return res.end(method === 'HEAD' ? undefined : data);
   }
 

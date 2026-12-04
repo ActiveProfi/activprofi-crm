@@ -194,4 +194,5 @@ let noteDrag=null;document.addEventListener('pointerdown',e=>{const h=e.target.c
 $('#modal').addEventListener('close',()=>saveModalDraft($('#modal-form')));
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target?.name?.startsWith('staff'))e.preventDefault()});
 boot();
+(function(){const loginBtn=document.querySelector('#login-form [type="submit"]');if(loginBtn){loginBtn.disabled=false;loginBtn.textContent='Войти'}const passBtn=document.querySelector('#password-form [type="submit"]');if(passBtn){passBtn.disabled=false;passBtn.textContent='Сохранить пароль'}})();
 
