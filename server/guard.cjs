@@ -234,6 +234,15 @@ function applyUsers(state, actor, presented, incoming, secrets) {
       }
     }
   }
+  // Один внутренний номер Sipuni — у одного сотрудника: иначе звонок не понять, чей он.
+  for (const change of changes) {
+    if (change.type === 'create' && !Object.prototype.hasOwnProperty.call(change.user, 'sipuniExtension')) continue;
+    const mine = state.users.find(item => item.id === change.user.id);
+    const ext = String(mine?.sipuniExtension || '').trim();
+    if (!ext) continue;
+    const other = state.users.find(item => item.id !== mine.id && String(item.sipuniExtension || '').trim() === ext);
+    if (other) throw new HttpError(409, 'Внутренний номер Sipuni ' + ext + ' уже записан у сотрудника ' + (other.name || other.login) + '. Один номер — одному сотруднику.');
+  }
 }
 
 function applyPipelines(state, user, incoming) {
