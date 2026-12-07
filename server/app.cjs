@@ -351,6 +351,10 @@ async function route(req, res, db, cfg) {
     const session = requireUser(db, req);
     return send(res, 200, {leadBatches: visible(db, session.user).leadBatches});
   }
+  if (pathname === '/api/leads/reactivate' && method === 'POST') {
+    const session = requireUser(db, req);
+    return send(res, 200, service.reactivateLeads(db, session.user, await readJson(req)));
+  }
   if (pathname === '/api/lead-batches/import' && method === 'POST') {
     const session = requireUser(db, req);
     return send(res, 201, service.importLeads(db, session.user, await readJson(req)));
@@ -361,7 +365,7 @@ async function route(req, res, db, cfg) {
     const id = decodeURIComponent(batchAction[1]);
     const body = await readJson(req);
     const action = batchAction[2];
-    const result = action === 'distribute' ? service.distributeBatch(db, session.user, id, body) : action === 'promote' ? service.promoteBatch(db, session.user, id, body) : action === 'archive' ? service.archiveBatch(db, session.user, id) : action === 'restore' ? service.restoreBatch(db, session.user, id) : service.groupBatch(db, session.user, id, body);
+    const result = action === 'distribute' ? service.distributeBatch(db, session.user, id, body) : action === 'promote' ? service.promoteBatch(db, session.user, id, body) : action === 'archive' ? service.archiveBatch(db, session.user, id) : action === 'restore' ? service.restoreBatch(db, session.user, id, body) : service.groupBatch(db, session.user, id, body);
     return send(res, 200, result);
   }
 

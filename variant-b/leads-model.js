@@ -85,6 +85,7 @@ function upgrade(s){s.leadBatches??=[];if(!s.leadsVersion){s.users.push({id:'rop
  }
  for(const c of s.clients){if(!String(c.sourceComment||'').trim()){const text=deriveSourceComment(c);if(text)c.sourceComment=text}}
  for(const pipeline of s.pipelines||[])ensureProposalStage(pipeline);
+ syncLeads(s);
  return s}
 // Этап «Отправлено КП» стоит перед успешной сделкой. Уже лежащие карточки не переносятся.
 function ensureProposalStage(pipeline){
@@ -345,20 +346,26 @@ function promoteBatch(s,u,batchId,pipelineId,stageId){
  const at=nowStamp(),progress=batchProgress(s,batchId);
  b.funnelLoads??=[];b.funnelLoads.push({at,by:u.id,pipelineId,stageId,count:result.length});
  b.lastFunnelAt=at;b.funnelSent=progress.sent;b.funnelTotal=progress.total;
- if(progress.total>0&&progress.left===0){b.archived=true;b.archivedAt=at}
- return result;
+ if(progress.total>0&&progress.left===0){b.archived=true;b.archivedAt=at;delete b.keepActive;b.archiveInfo=archiveSnapshot(s,b)}
+ syncLeads(s);return result;
 }
 function archiveBatch(s,u,batchId){
  if(M.onProbation(u))throw Error('Новичку недоступны архив и удаление баз');
  const b=s.leadBatches.find(x=>x.id===batchId);if(!canTouchBatch(s,u,b))throw Error('База не найдена или недоступна');
  const progress=batchProgress(s,batchId);if(!progress.total||progress.left)throw Error('В архив уходит база, только когда в воронку перенесены все её контакты');
- b.archived=true;b.archivedAt=b.archivedAt||b.lastFunnelAt||nowStamp();b.funnelSent=progress.sent;b.funnelTotal=progress.total;return b;
+ b.archived=true;b.archivedAt=b.archivedAt||b.lastFunnelAt||nowStamp();b.funnelSent=progress.sent;b.funnelTotal=progress.total;delete b.keepActive;b.archiveInfo=archiveSnapshot(s,b);return b;
 }
-function restoreBatch(s,u,batchId){
+function restoreBatch(s,u,batchId,opts={}){
  if(M.onProbation(u))throw Error('Новичку недоступны архив и удаление баз');
  const b=s.leadBatches.find(x=>x.id===batchId);if(!canTouchBatch(s,u,b))throw Error('База не найдена или недоступна');
  if(!b.archived)throw Error('База не в архиве');
- b.archived=false;b.restoredAt=nowStamp();return b;
+ const codes=Array.isArray(opts.returnCodes)?opts.returnCodes.filter(k=>Object.hasOwn(leadStatuses,k)):[];
+ let returned=0;
+ if(codes.length){
+  if(!canImport(u,s))throw Error('Вернуть лиды на распределение может админ или РОП');
+  const at=M.today();for(const c of M.visibleClients(s,u).filter(c=>c.batchId===b.id)){const st=leadStatus(s,c);if(st!=='work'&&st!=='base'&&codes.includes(st)){returnToBase(c,b.id,at,'Возврат из архива базы: снова в работу');returned++}}
+ }
+ b.archived=false;b.restoredAt=nowStamp();b.keepActive=true;b.returnedFromArchive=returned;syncLeads(s);return b;
 }
 function promote(s,u,ids,pipelineId,stageId){
  if(!M.has(s,u,'clients.edit')||!ids.length)throw Error('Выберите доступные контакты');
@@ -385,5 +392,101 @@ function groupExisting(s,u,batchId,choices,fileDate){
  }
  batch.groupedInto=groups.map(b=>b.id);s.leadBatches.push(...groups);return groups;
 }
-const api={isCallDateHeader,guessField,findPhones,findEmails,detectContinuation,mergeContinuation,batchCandidates,batchProgress,archiveBatch,restoreBatch,promoteBatch,promote,groupExisting,commentGroups,classifyComment,importComment,groupedCommit,manualStage,migrateCold,ensureColdStage,ensureProposalStage,acceptIntegrationDeals,ingestIntegration,socialLinks,socialFields,categories,fields,isSales,canImport,upgrade,mapping,preview,commit,distribution,distribute,phone,isCommentHeader,sourceCommentFrom,excelValue,excelNote,sheetBounds,withCellNotes,deriveSourceComment};if(typeof module!=='undefined')module.exports=api;root.LeadModel=api;
+
+// ===== Итог работы с лидом, архив распределённых баз, отбор и возврат в работу =====
+const outcomes={client:'Клиент',not_reached:'Не дошли до сделки',proposal:'Отправлено КП',refused:'Отказ',other_solution:'Есть другое решение'};
+const finalKinds=['won','done','lost'];
+function wasOnProposal(s,c){const p=s.pipelines?.find(x=>x.id===c.pipelineId);if(!p)return false;const ids=new Set(p.stages.filter(t=>t.systemKey==='proposal_sent'||norm(t.name)==='отправлено кп').map(t=>t.id));return (c.stageHistory||[]).some(h=>ids.has(h.stageId))||!!c.kpSentAt}
+// Итог по этапу воронки. null — сделка ещё в работе (или лид в базе). clear=false — итог только предположен, менеджеру нужно уточнить.
+function autoOutcome(s,c){
+ if(!c||c.inLeadBase)return null;const t=M.stage(s,c);if(!t||!finalKinds.includes(t.kind))return null;
+ if(t.kind==='won'||t.kind==='done')return {code:'client',clear:true};
+ const r=c.lossReason||'',kp=wasOnProposal(s,c);
+ if(r==='other-vendor'||c.commentGroup==='has_crm'&&!r)return {code:'other_solution',clear:true};
+ if(r==='no-answer'||r==='timing')return {code:kp?'proposal':'not_reached',clear:true};
+ if(r==='price'||r==='no-need')return {code:'refused',clear:true};
+ return {code:kp?'proposal':'refused',clear:false};
+}
+function lastOutcome(c){return c?.outcome||(c?.outcomeHistory||[]).at(-1)||null}
+function syncClientOutcome(s,c){
+ const auto=autoOutcome(s,c),cur=c.outcome;
+ if(!auto){if(cur){c.outcomeHistory??=[];c.outcomeHistory.push({...cur,closedAt:M.today()});delete c.outcome}return}
+ if(cur&&cur.stageId===c.stageId&&(!cur.auto||cur.code===auto.code&&!!cur.needsReview===!auto.clear))return;
+ if(cur&&cur.stageId===c.stageId&&!cur.auto)return;
+ const keep=cur?{summary:cur.summary||'',folder:cur.folder||''}:{summary:'',folder:''};
+ if(cur&&cur.code!==auto.code){c.outcomeHistory??=[];c.outcomeHistory.push({...cur,closedAt:M.today()})}
+ c.outcome={code:auto.code,auto:true,needsReview:!auto.clear,stageId:c.stageId,at:cur&&cur.stageId===c.stageId?cur.at:M.today(),...keep};
+}
+function archiveSnapshot(s,b){
+ const cs=(s.clients||[]).filter(c=>c.batchId===b.id),by=new Map();
+ for(const c of cs){const k=c.ownerId||'';by.set(k,(by.get(k)||0)+1)}
+ const dates=cs.map(c=>c.assignedAt||'').filter(Boolean).sort(),moved=cs.map(c=>c.processedAt||'').filter(Boolean).sort();
+ return {at:b.archivedAt||nowStamp(),distributedAt:b.lastDistribution?.at||dates.at(-1)||String(b.lastFunnelAt||b.funnelLoads?.at(-1)?.at||'').slice(0,10)||moved.at(-1)||M.today(),baseName:b.baseName||b.name,total:cs.length,managers:[...by].map(([id,count])=>({id,name:id?(s.users||[]).find(x=>x.id===id)?.name||id:'',count}))};
+}
+// Вызывается при каждом сохранении: ставит итоги по этапам и уносит в архив базы, все лиды которых уже в воронке.
+function syncLeads(s){
+ if(!s||!Array.isArray(s.clients)||!Array.isArray(s.pipelines))return s;
+ for(const c of s.clients)syncClientOutcome(s,c);
+ for(const b of s.leadBatches||[]){
+  if(b.groupedInto||b.archived||b.keepActive)continue;
+  const pr=batchProgress(s,b.id);
+  // Сама в архив уходит только база, где каждый лид уже в воронке и у каждого есть менеджер.
+  if(pr.total>0&&pr.left===0&&s.clients.filter(c=>c.batchId===b.id).every(c=>c.ownerId)){b.archived=true;b.autoArchived=true;b.archivedAt=b.lastFunnelAt||b.funnelLoads?.at(-1)?.at||nowStamp();b.funnelSent=pr.sent;b.funnelTotal=pr.total;b.archiveInfo=archiveSnapshot(s,b)}
+ }
+ return s;
+}
+// Ручной итог из карточки (менеджер выбирает или поправляет).
+function setOutcome(s,u,clientId,data){
+ const c=s.clients.find(x=>x.id===clientId);if(!c||!M.canClient(s,u,c)||!M.has(s,u,'clients.edit'))throw Error('Клиент недоступен');
+ if(!Object.hasOwn(outcomes,data.code))throw Error('Выберите итог');
+ const folder=String(data.folder||'').trim();if(folder&&!/^https?:\/\/\S+$/i.test(folder))throw Error('Ссылка на папку должна начинаться с http:// или https://');
+ const amount=String(data.amount??'').replace(/[\s₽]/g,'').replace(',','.');if(amount&&(!Number.isFinite(+amount)||+amount<0))throw Error('Некорректная сумма');
+ if(data.project&&!M.canProject(s,u,data.project))throw Error('Проект недоступен');
+ if(data.project!==undefined)c.project=data.project||'';if(amount!=='')c.amount=+amount;
+ const prev=c.outcome;if(prev&&prev.code!==data.code){c.outcomeHistory??=[];c.outcomeHistory.push({...prev,closedAt:M.today()})}
+ c.outcome={code:data.code,auto:false,needsReview:false,stageId:c.inLeadBase?'':c.stageId||'',at:M.today(),by:u.id,summary:String(data.summary||'').trim().slice(0,2000),folder};
+ return c.outcome;
+}
+// Статус лида для фильтра.
+function leadStatus(s,c){
+ if(c.inLeadBase)return 'base';const t=M.stage(s,c);if(!t||!finalKinds.includes(t.kind))return 'work';
+ return c.outcome?.code||'closed';
+}
+const leadStatuses={base:'В базе лидов',work:'В воронке, в работе',...outcomes,closed:'Закрыто, итог не указан'};
+function leadDate(c){return String(c.outcome?.at||(c.stageHistory||[]).at(-1)?.at||c.assignedAt||c.createdAt||'').slice(0,10)}
+function filterLeads(s,u,f={}){
+ const q=norm(f.search||'');
+ return M.visibleClients(s,u).filter(c=>{
+  if(f.status){const st=leadStatus(s,c);if(f.status==='final'){if(['base','work'].includes(st))return false}else if(f.status==='previous'){if(lastOutcome(c)?.code!==f.previous)return false}else if(st!==f.status)return false}
+  if(f.ownerId!==undefined&&f.ownerId!==''&&(c.ownerId||'none')!==f.ownerId)return false;
+  if(f.batchId){const ids=[c.batchId,...(c.batchHistory||[]).map(h=>h.batchId)];if(f.batchId==='none'?c.batchId:!ids.includes(f.batchId))return false}
+  const d=leadDate(c);if(f.from&&(!d||d<f.from))return false;if(f.to&&(!d||d>f.to))return false;
+  if(q&&!norm([c.name,c.company,c.phone,c.email].join(' ')).includes(q))return false;
+  return true;
+ });
+}
+function exportTable(s,clients){
+ const headers=['Имя','Компания','Телефон','Все телефоны','Email','Соцсети','Статус','Итог','Итог проставлен','Этап','Менеджер','База лидов','Проект','Сумма сделки','Что сделали','Папка проекта','Комментарий из базы','Источник','Дата'];
+ const rows=clients.map(c=>{const o=lastOutcome(c),p=c.project?(s.projects||[]).find(x=>x.id===c.project):null,b=(s.leadBatches||[]).find(x=>x.id===c.batchId);
+  return [c.name||'',c.company||'',c.phone||'',(c.phones||[]).join('; '),(c.emails&&c.emails.length?c.emails:[c.email].filter(Boolean)).join('; '),String(c.socials||'').replace(/\n/g,'; '),leadStatuses[leadStatus(s,c)]||'',o?outcomes[o.code]||'':'',o?(o.auto?'автоматически':'вручную')+(c.outcome?'':' (прошлый итог)'):'',M.stage(s,c)?.name||(c.inLeadBase?'База лидов':''),(s.users||[]).find(x=>x.id===c.ownerId)?.name||'',b?(b.baseName||b.name):'',p?.title||'',Number(c.amount)||0,o?.summary||'',o?.folder||'',c.sourceComment||'',c.source||'',leadDate(c)]});
+ return {headers,rows};
+}
+function returnToBase(c,batchId,at,reason){
+ if(c.batchId&&c.batchId!==batchId){c.batchHistory??=[];c.batchHistory.push({batchId:c.batchId,at})}
+ c.batchId=batchId;c.inLeadBase=true;c.stageId='';c.stage='';c.ownerId='';delete c.assignedAt;c.reactivatedAt=at;c.stageHistory??=[];c.stageHistory.push({at,stageId:'',reason});c.next='Повторный контакт';
+}
+// Отобранные лиды — в новую активную базу для распределения. Лиды с открытой сделкой не трогаем.
+function reactivate(s,u,ids,opts={}){
+ if(!canImport(u,s))throw Error('Вернуть лиды в работу может админ или РОП');
+ const visible=new Set(M.visibleClients(s,u).map(c=>c.id)),list=[...new Set(ids||[])].map(id=>s.clients.find(c=>c.id===id)).filter(c=>c&&visible.has(c.id));
+ const ok=list.filter(c=>leadStatus(s,c)!=='work'),skipped=list.length-ok.length;
+ if(!ok.length)throw Error('Нечего возвращать: у выбранных лидов сделки ещё в работе');
+ const at=M.today(),pipelineId=opts.pipelineId&&s.pipelines.some(p=>p.id===opts.pipelineId)?opts.pipelineId:(ok.find(c=>c.pipelineId)?.pipelineId||s.pipelines[0]?.id||'');
+ const name=String(opts.name||'').trim()||'Повторная работа · '+at;
+ const batch={id:M.uid(),name,baseName:name,pipelineId,ingress:'reactivate',kind:'called',source:'Повторная работа',file:'',at,fileDate:at,createdBy:u.id,skipped,baseOnly:true,sourceBatches:[...new Set(ok.map(c=>c.batchId).filter(Boolean))]};
+ s.leadBatches.push(batch);
+ for(const c of ok)returnToBase(c,batch.id,at,'Возврат в базу лидов для повторной работы');
+ syncLeads(s);return {batch,count:ok.length,skipped};
+}
+const api={outcomes,autoOutcome,lastOutcome,syncLeads,setOutcome,leadStatus,leadStatuses,leadDate,filterLeads,exportTable,reactivate,archiveSnapshot,isCallDateHeader,guessField,findPhones,findEmails,detectContinuation,mergeContinuation,batchCandidates,batchProgress,archiveBatch,restoreBatch,promoteBatch,promote,groupExisting,commentGroups,classifyComment,importComment,groupedCommit,manualStage,migrateCold,ensureColdStage,ensureProposalStage,acceptIntegrationDeals,ingestIntegration,socialLinks,socialFields,categories,fields,isSales,canImport,upgrade,mapping,preview,commit,distribution,distribute,phone,isCommentHeader,sourceCommentFrom,excelValue,excelNote,sheetBounds,withCellNotes,deriveSourceComment};if(typeof module!=='undefined')module.exports=api;root.LeadModel=api;
 })(globalThis);

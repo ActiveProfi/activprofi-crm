@@ -130,6 +130,8 @@ function clearDomain(db) {
 }
 
 function save(db, state, options = {}) {
+  // Итоги лидов и архив распределённых баз пересчитываются при каждом сохранении.
+  try { require('./models.cjs').Leads.syncLeads(state); } catch (error) { if (!(error instanceof TypeError)) throw error; }
   const passwords = options.passwords || {};
   const previous = new Map(db.all('SELECT id, login, password_hash FROM users').map(row => [row.id, row]));
   clearDomain(db);
