@@ -55,6 +55,10 @@ function groupBatch(db, user, id, body) {
   return command(db, user, (state, actor) => ({groups: Leads.groupExisting(state, actor, id, body?.choices || {}, body?.fileDate)}));
 }
 
+function regroupBatch(db, user, id, body) {
+  return command(db, user, (state, actor) => Leads.regroupBatch(state, actor, id, body?.choices || {}));
+}
+
 function distributeBatch(db, user, id, body) {
   return command(db, user, (state, actor) => ({plan: Leads.distribute(state, actor, id, body?.category)}));
 }
@@ -299,7 +303,7 @@ function importDump(db, user, body) {
 }
 
 module.exports = {
-  command, importLeads, reactivateLeads, groupBatch, distributeBatch, promoteBatch, archiveBatch, restoreBatch, ingestLeads, logTime,
+  command, importLeads, reactivateLeads, groupBatch, regroupBatch, distributeBatch, promoteBatch, archiveBatch, restoreBatch, ingestLeads, logTime,
   createIntegrationKey, listIntegrationKeys, revokeIntegrationKey, findIntegrationKey, istok,
   exportDump, importDump,
 };

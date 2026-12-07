@@ -106,6 +106,7 @@ function present(state, user) {
     leadsVersion: view.leadsVersion,
     manualFunnelVersion: view.manualFunnelVersion,
     coldStageVersion: view.coldStageVersion,
+    statusStagesVersion: view.statusStagesVersion,
     googleClientId: view.googleClientId || '',
     users: (view.users || []).map(item => {
       const copy = structuredClone(item);

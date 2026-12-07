@@ -6,6 +6,7 @@ const SETTING_KEYS = {
   leadsVersion: 'leads_version',
   manualFunnelVersion: 'manual_funnel_version',
   coldStageVersion: 'cold_stage_version',
+  statusStagesVersion: 'status_stages_version',
   googleClientId: 'google_client_id',
   desk: 'crm_desk',
 };
@@ -111,9 +112,11 @@ function load(db) {
   const leadsVersion = setting(db, 'leads_version');
   const manual = setting(db, 'manual_funnel_version');
   const cold = setting(db, 'cold_stage_version');
+  const statusStages = setting(db, 'status_stages_version');
   if (leadsVersion) state.leadsVersion = Number(leadsVersion);
   if (manual) state.manualFunnelVersion = Number(manual);
   if (cold) state.coldStageVersion = Number(cold);
+  if (statusStages) state.statusStagesVersion = Number(statusStages);
   return state;
 }
 
@@ -199,6 +202,7 @@ function save(db, state, options = {}) {
   if (state.leadsVersion) putSetting(db, 'leads_version', state.leadsVersion);
   if (state.manualFunnelVersion) putSetting(db, 'manual_funnel_version', state.manualFunnelVersion);
   if (state.coldStageVersion) putSetting(db, 'cold_stage_version', state.coldStageVersion);
+  if (state.statusStagesVersion) putSetting(db, 'status_stages_version', state.statusStagesVersion);
   putSetting(db, 'google_client_id', state.googleClientId || '');
   putSetting(db, 'crm_desk', JSON.stringify(state.desk || {}));
   if (state.pmRightsVersion) putSetting(db, 'pm_rights_version', state.pmRightsVersion);

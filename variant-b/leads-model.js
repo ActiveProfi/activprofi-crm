@@ -84,7 +84,8 @@ function upgrade(s){s.leadBatches??=[];if(!s.leadsVersion){s.users.push({id:'rop
   s.manualFunnelVersion=1;
  }
  for(const c of s.clients){if(!String(c.sourceComment||'').trim()){const text=deriveSourceComment(c);if(text)c.sourceComment=text}}
- for(const pipeline of s.pipelines||[])ensureProposalStage(pipeline);
+ for(const pipeline of s.pipelines||[]){ensureProposalStage(pipeline);ensureStatusStages(pipeline)}
+ migrateStatusStages(s);
  syncLeads(s);
  return s}
 // Этап «Отправлено КП» стоит перед успешной сделкой. Уже лежащие карточки не переносятся.
@@ -98,6 +99,48 @@ function ensureProposalStage(pipeline){
  const lost=pipeline.stages.findIndex(item=>item.kind==='lost');
  pipeline.stages.splice(won>=0?won:(lost>=0?lost:pipeline.stages.length),0,stage);
  return true;
+}
+// Этапы воронки по статусам баз: Новый → Не дозвонились → Ждут звонка → Ждут КП → Отправлено КП → В проекте → Сдан → Отказ.
+// Уже существующие этапы с такими названиями не дублируются, карточки не переносятся.
+function stageByKey(pipeline,key){
+ const names={waiting_kp:'ждут кп',waiting_call:'ждут звонка',no_answer:'не дозвонились',proposal_sent:'отправлено кп'};
+ return pipeline?.stages?.find(t=>t.systemKey===key)||pipeline?.stages?.find(t=>t.kind==='open'&&t.systemKey!=='cold'&&norm(t.name)===names[key])||null;
+}
+function ensureStatusStages(pipeline){
+ if(!pipeline?.stages?.length)return false;let changed=false;
+ for(const def of [...statusStages].reverse()){
+  let stage=stageByKey(pipeline,def.key);
+  if(stage){if(stage.systemKey!==def.key){stage.systemKey=def.key;changed=true}continue}
+  let id=def.key.replace('_','-')+'-'+pipeline.id;if(pipeline.stages.some(t=>t.id===id))id=id+'-'+Date.now().toString(36);
+  stage={id,name:def.name,kind:'open',systemKey:def.key};
+  const order=['waiting_kp','proposal_sent'],anchorKey=def.key==='waiting_kp'?'proposal_sent':def.key==='waiting_call'?'waiting_kp':'waiting_call';
+  let at=pipeline.stages.findIndex(t=>t.systemKey===anchorKey);
+  if(at<0&&def.key!=='waiting_kp')at=pipeline.stages.findIndex(t=>order.includes(t.systemKey));
+  if(at<0)at=pipeline.stages.findIndex(t=>t.kind==='won'||t.kind==='done'||t.kind==='lost');
+  pipeline.stages.splice(at<0?pipeline.stages.length:at,0,stage);changed=true;
+ }
+ return changed;
+}
+// Этап «Новый» — первый открытый, не холодный.
+function initialStage(pipeline){return pipeline?.stages?.find(t=>t.kind==='open'&&t.systemKey!=='cold'&&norm(t.name)==='новый')||pipeline?.stages?.find(t=>t.kind==='open'&&t.systemKey!=='cold')||pipeline?.stages?.[0]||null}
+// Статус лида в базе: выбранная группа базы, а для непроверенных — то, что видно в «Категории» и комментарии.
+function baseStatus(c){return c.commentGroup&&c.commentGroup!=='review'?c.commentGroup:clientGroup(c)}
+function stageForGroup(pipeline,key){const k=groupStageKeys[key];return k?stageByKey(pipeline,k):null}
+// Карточка в воронке, которую менеджер ещё не двигал: единственная запись в истории — сам перенос из базы.
+function untouchedInFunnel(s,c,pipeline){
+ const t=M.stage(s,c);if(c.inLeadBase||!c.batchId||!t)return false;
+ const h=c.stageHistory||[];return h.length<=1&&(!h.length||h[0].stageId===c.stageId)&&t.kind==='open'&&t.systemKey!=='cold'&&(t.id===initialStage(pipeline)?.id)
+}
+function moveToStage(c,stage,reason){c.stageId=stage.id;c.stage=stage.name;c.stageHistory??=[];c.stageHistory.push({at:M.today(),stageId:stage.id,reason,auto:true})}
+// Один раз: карточки с понятным статусом базы, которые стоят на «Новый» и не тронуты менеджером, встают на этап своего статуса.
+function migrateStatusStages(s){
+ if(s.statusStagesVersion===1)return false;
+ for(const c of s.clients||[]){
+  const pipeline=s.pipelines?.find(p=>p.id===c.pipelineId);if(!pipeline||!untouchedInFunnel(s,c,pipeline))continue;
+  const key=baseStatus(c),target=stageForGroup(pipeline,key);
+  if(target&&target.id!==c.stageId)moveToStage(c,target,'Этап по статусу из базы: '+commentGroups[key]);
+ }
+ s.statusStagesVersion=1;return true;
 }
 function findStage(pipeline,token){
  const text=norm(token);
@@ -302,21 +345,64 @@ function distribution(s,u,batchId,category){if(!canImport(u,s))throw Error('Ра
 function distribute(s,u,batchId,category){const plan=distribution(s,u,batchId,category);if(!plan.assignments.length)throw Error('Нет нераспределённых активных лидов');plan.assignments.forEach(a=>{const c=s.clients.find(c=>c.id===a.clientId);c.ownerId=a.ownerId;c.assignedAt=M.today()});s.leadBatches.find(b=>b.id===batchId).lastDistribution={at:M.today(),by:u.id,category,count:plan.assignments.length};return plan}
 // Shared intake for a future authenticated integration adapter; no external connection here.
 function ingestIntegration(s,u,records,opts){const headers=[...new Set(records.flatMap(r=>Object.keys(r)))];return commit(s,u,headers,records.map(r=>headers.map(h=>r[h]??'')),headers.map(h=>fields[h]?h:''),{...opts,ingress:'integration'})}
-const commentGroups={irrelevant:'Не актуально',refused:'Отказ',has_crm:'Уже есть решение',proposal:'Прислать КП',callback:'Перезвонить',review:'Требуют проверки'};
+const commentGroups={irrelevant:'Не актуально',refused:'Отказ',has_crm:'Уже есть решение',proposal:'Ждут КП',callback:'Ждут звонка',kp_sent:'Отправлено КП',no_answer:'Не дозвонились',new:'Без статуса',review:'Требуют проверки'};
+// Группа базы → этап воронки. Остальные группы встают на первый этап «Новый».
+const groupStageKeys={proposal:'waiting_kp',callback:'waiting_call',kp_sent:'proposal_sent',no_answer:'no_answer'};
+const statusStages=[{key:'no_answer',name:'Не дозвонились'},{key:'waiting_call',name:'Ждут звонка'},{key:'waiting_kp',name:'Ждут КП'}];
+const nextByGroup={proposal:'Подготовить и отправить КП',callback:'Связаться с клиентом',kp_sent:'Уточнить, получили ли КП',no_answer:'Позвонить повторно',review:'Проверить комментарий',new:'Первый контакт'};
+const nextFor=key=>nextByGroup[key]||'Хранится в общей базе';
+const CYR='а-яa-z0-9';
+const kpWord=new RegExp('(?<![' +CYR+ '])кп(?![' +CYR+ '])|коммерческ\\S*\\s+предложен|презентаци|прайс');
+// Статус по тексту комментария. Незнакомое и противоречивое — «Требуют проверки», пустое — «Без статуса».
 function classifyComment(value){
- const t=norm(value).replace(/ё/g,'е');if(!t)return 'review';
- // Negated actions and conflicting outcomes need a human decision.
- if(/не\s+(?:надо|нужно|нужен|нужна|жд[еу]т|хоч[еу]т|присыла|отправля|звон|перезван|перезвон)|не\s+отказ/.test(t))return 'review';
- const hits=[];
- if(/не\s*актуаль|не\s*интерес|не\s*нужда/.test(t))hits.push('irrelevant');
- if(/отказ|отклонил/.test(t))hits.push('refused');
- if(/(?:уже\s+)?(?:есть|имеется|стоит|установлена|внедрен[ао]?|использу[ею]т|работа[ею]т\s+в)\s+(?:своя\s+)?(?:crm|срм|црм|битрикс|амо)|(?:crm|срм|црм)\s+(?:уже\s+)?(?:есть|внедрена|установлена)/.test(t)&&! /нет\s+(?:crm|срм|црм)/.test(t))hits.push('has_crm');
- if(/(?:^|\s)кп\s+(?:на|в|для)\s|(?:жд|ждем|ожида|прос|присла|отправ|высл|направ).{0,45}(?:\bкп\b|кп(?:\s|$|[.,!])|коммерческ.{0,15}предлож)|(?:кп|коммерческ.{0,15}предлож).{0,25}(?:жд|ожида)/.test(t))hits.push('proposal');
- if(/перезвон|перезван|(?:жд|ожида|назнач|договор).{0,35}(?:звон|созвон)|(?:позвон|созвон).{0,25}(?:завтра|позже|после|в\s+\d)/.test(t))hits.push('callback');
- if(/(?:уже\s+)?есть\s+(?:свое\s+)?решение|все\s+автоматизировано/.test(t)&&!hits.includes('has_crm'))hits.push('has_crm');
- if(hits.includes('has_crm')&&hits.every(k=>['has_crm','irrelevant'].includes(k)))return 'has_crm';
- if(hits.includes('refused')&&hits.every(k=>['refused','irrelevant'].includes(k)))return 'refused';
- return hits.length===1?hits[0]:'review';
+ let t=norm(value).replace(/ё/g,'е');
+ t=t.replace(/[^\s@]+@[^\s@]+\.[a-z]{2,}/g,' ').replace(/(?:\+|\b)\d[\d\s()]{5,}\d/g,' ');
+ const noise=t.replace(/(?<![а-яa-z0-9])(?:лпр[о]?|конт\S*|к|ж|м|авто|на|0|\d+)(?![а-яa-z0-9])/g,' ').replace(/[^а-яa-z]/g,'');
+ if(!noise)return /(?<![а-яa-z0-9])(?:конт\S*|лпр[о]?|к)(?![а-яa-z0-9])/.test(t)?'review':/(?<![а-яa-z0-9])(?:авто|на)(?![а-яa-z0-9])/.test(t)?'no_answer':'new';
+ const has=re=>re.test(t);
+ if(has(/не\s+отказ\S*|не\s+отклонил\S*/))return 'review';
+ const kpNo=has(/без\s+кп|кп\s+не\s+(?:нужн|надо|интерес)|не\s+(?:нужн\S*|над\S*|хот\S*|треб\S*|присыла\S*|отправля\S*|высыла\S*|направля\S*)\s+(?:кп|коммерч)/);
+ const kpSent=has(/(?<![а-яa-z0-9])кп\s+(?:уже\s+)?(?:отправлен\S*|выслан\S*|высла[лн]\S*|направлен\S*|направил\S*|отправил\S*|ушл\S*|получен\S*|получил\S*)|(?:отправил\S*|выслал\S*|направил\S*|скинул\S*|отправлен\S*|выслан\S*|направлен\S*|получил\S*)\s+(?:уже\s+)?(?:им\s+|ей\s+|ему\s+)?(?:кп|коммерч)|ответ\S*\s+(?:по|на)\s+кп|(?:думают|рассматрива\S+|изучают)\s+(?:над\s+)?кп/);
+ const proposal=!kpNo&&has(kpWord);
+ const callback=has(/перезвон\S*|перезван\S*|перехзвон\S*|отзвон\S*|(?<![а-я])(?:позвонить|звонить|позвоните|звоните|звонок|звонка|звонку|созвон\S*|набрать|набрат\S*)(?![а-я])/)&&!has(/не\s+звони\S*/);
+ const noAnswer=has(/не\s+(?:берут|берет|отвечают|отвечает|дозвон\S*|снимают|снимает)|недозвон\S*|нет\s+ответа|(?<![а-я])н\/д(?![а-я])|(?<![а-я])н\s?а(?![а-я])|сброс\S*|занято|автоответчик|недоступен|гудки/);
+ const refused=has(/отказ\S*|отклонил\S*|не\s+звони\S*|не\s+беспоко\S*/);
+ const irrelevant=has(/не\s*актуаль\S*|не\s*интерес\S*|не\s*нужд\S*|не\s*заинтерес\S*|не\s+нужн\S*|не\s+надо|не\s+хот\S*|не\s+(?:присыла\S*|отправля\S*)/)||kpNo;
+ const hasCrm=(has(/(?:уже\s+)?(?:есть|имеется|стоит|установлена|внедрен\S*|использу\S+|работа\S+\s+в)\s+(?:своя\s+|свое\s+)?(?:crm|срм|црм|битрикс|амо)|(?:crm|срм|црм)\s+(?:уже\s+)?(?:есть|стоит|внедрена|установлена)/)&&!has(/нет\s+(?:crm|срм|црм)/))||has(/(?:уже\s+)?есть\s+(?:свое\s+)?решение|все\s+автоматизирован\S*/);
+ const negative=refused||irrelevant||hasCrm,contrast=has(/(?:^|[\s,.;])(?:но|однако|а\s+вот)(?![а-я])|возможно|перспектив\S*|в\s+будущем|потом|позже/);
+ // Уже отправленное КП: дальше нужен только звонок, если он назначен.
+ if(kpSent&&!callback)return negative&&!contrast?(refused?'refused':hasCrm?'has_crm':'irrelevant'):'kp_sent';
+ const positive=proposal?'proposal':callback?'callback':'';
+ if(positive){
+  if(negative&&!(contrast&&!refused))return 'review';
+  return positive;
+ }
+ if(negative){
+  if(hasCrm&&!refused&&!irrelevant)return 'has_crm';
+  if(refused)return 'refused';
+  if(irrelevant&&!hasCrm)return 'irrelevant';
+  return hasCrm?'has_crm':'review';
+ }
+ if(noAnswer)return 'no_answer';
+ return 'review';
+}
+// Колонка «Категория» / «Статус лида» в файле — готовый статус, он важнее текста комментария.
+const categoryHeaders=['категория','статус лида','статус обработки','статус обзвона','результат','результат обзвона','статус звонка','группа','этап обработки'];
+function classifyCategory(value){
+ const raw=norm(value).replace(/ё/g,'е');if(!raw)return null;
+ if(/не\s*обзвон|без\s+статуса|^нов(?:ый|ые|ая)$/.test(raw))return 'new';
+ if(/требу\S*\s+проверк/.test(raw))return null;
+ const g=classifyComment(raw);return g==='review'||g==='new'?null:g;
+}
+function importGroup(headers,row,map){
+ const i=(headers||[]).findIndex((h,k)=>categoryHeaders.includes(norm(h))&&map?.[k]!=='stage');
+ if(i>=0){const g=classifyCategory(row?.[i]);if(g)return g}
+ return classifyComment(sourceCommentFrom(headers,row,map));
+}
+// Статус уже загруженного лида: сначала «Категория:» из заметок, потом комментарий.
+function clientGroup(c){
+ for(const n of c?.notes||[]){const m=/^(?:Категория|Статус лида)\s*:\s*(.+)$/i.exec(String(n).trim());if(m){const g=classifyCategory(m[1]);if(g)return g}}
+ return classifyComment(c?.sourceComment||'');
 }
 function importComment(headers,row,map){return sourceCommentFrom(headers,row,map)}
 function groupedCommit(s,u,headers,rows,map,opts,choices){
@@ -330,10 +416,9 @@ function groupedCommit(s,u,headers,rows,map,opts,choices){
  const batch=commit(copy,u,headers,rows,map,{...opts,destination:'base'}),clients=copy.clients.filter(c=>c.batchId===batch.id),groups=[];
  for(const key of Object.keys(commentGroups)){
   const members=clients.filter((c,i)=>choices[ready[i].row]===key);if(!members.length)continue;
-  const active=false;let stage;
-  if(active){stage=pipe.stages.find(t=>[commentGroups[key],key==='proposal'?'Ждут КП':'Ждут звонка'].includes(t.name)&&t.kind==='open');if(!stage){stage={id:M.uid(),name:key==='proposal'?'Ждут КП':'Ждут звонка',kind:'open'};const terminal=pipe.stages.findIndex(t=>t.kind!=='open');pipe.stages.splice(terminal<0?pipe.stages.length:terminal,0,stage)}}
+  const active=false,stage=null;
   const group={...batch,id:M.uid(),importId:batch.id,group:key,fileDate:opts.fileDate,baseName:opts.name,name:opts.name+' · '+opts.fileDate+' · '+commentGroups[key],kind:'called',baseOnly:!active};groups.push(group);
-  for(const c of members){c.batchId=group.id;c.commentGroup=key;c.inLeadBase=!active;c.baseKind='called';c.stageId=stage?.id||'';c.stage=stage?.name||'';c.stageHistory=stage?[{at:M.today(),stageId:stage.id}]:[];c.next=key==='proposal'?'Подготовить и отправить КП':key==='callback'?'Связаться с клиентом':key==='review'?'Проверить комментарий':'Хранится в общей базе';}
+  for(const c of members){c.batchId=group.id;c.commentGroup=key;c.inLeadBase=!active;c.baseKind='called';c.stageId=stage?.id||'';c.stage=stage?.name||'';c.stageHistory=stage?[{at:M.today(),stageId:stage.id}]:[];c.next=nextFor(key);}
  }
  copy.leadBatches=copy.leadBatches.filter(b=>b.id!==batch.id).concat(groups);
  s.clients=copy.clients;s.pipelines=copy.pipelines;s.leadBatches=copy.leadBatches;return groups;
@@ -369,11 +454,51 @@ function restoreBatch(s,u,batchId,opts={}){
 }
 function promote(s,u,ids,pipelineId,stageId){
  if(!M.has(s,u,'clients.edit')||!ids.length)throw Error('Выберите доступные контакты');
- if(!s.pipelines.find(p=>p.id===pipelineId)?.stages.some(t=>t.id===stageId))throw Error('Выберите этап воронки');
+ const auto=stageId==='auto'||stageId==='';
+ if(!s.pipelines.find(p=>p.id===pipelineId)?.stages.some(t=>t.id===stageId)&&!auto)throw Error('Выберите этап воронки');
  const clients=[...new Set(ids)].map(id=>s.clients.find(c=>c.id===id));
  if(clients.some(c=>!c||!c.inLeadBase||!M.canClient(s,u,c)))throw Error('Контакт недоступен или уже находится в воронке');
- for(const c of clients){attachSourceComment(c);M.moveClient(s,u,c.id,pipelineId,stageId);c.processedAt=M.today();c.processedBy=u.id}
+ const pipeline=s.pipelines.find(p=>p.id===pipelineId);
+ for(const c of clients){attachSourceComment(c);const stage=auto?(stageForGroup(pipeline,baseStatus(c))||initialStage(pipeline)):null;M.moveClient(s,u,c.id,pipelineId,auto?stage.id:stageId);c.processedAt=M.today();c.processedBy=u.id}
  return clients;
+}
+// Ручная смена статуса и «Разложить по комментариям»: переносит лидов из базы в базу нужной группы.
+// Карточки в воронке сдвигаются на этап нового статуса только если менеджер их не двигал.
+function regroupBatch(s,u,batchId,choices){
+ if(!canImport(u,s))throw Error('Менять статусы лидов может админ или РОП');
+ const src=s.leadBatches.find(b=>b.id===batchId);if(!src||src.groupedInto||!src.group)throw Error('База не найдена или ещё не распределена по результатам');
+ choices=choices||{};const clients=s.clients.filter(c=>c.batchId===batchId);
+ if(clients.some(c=>choices[c.id]!==undefined&&!Object.hasOwn(commentGroups,choices[c.id])))throw Error('Проверьте группы лидов');
+ const changes=clients.filter(c=>choices[c.id]&&choices[c.id]!==(c.commentGroup||src.group));
+ if(!changes.length)throw Error('Ничего не изменилось: статусы лидов остались прежними');
+ const at=M.today(),root=src.importId||src.id,date=src.fileDate||src.at,touched=new Set(),targets=new Map();
+ const target=key=>{
+  if(targets.has(key))return targets.get(key);
+  let b=s.leadBatches.find(x=>!x.groupedInto&&x.group===key&&(x.importId||x.id)===root&&(x.fileDate||x.at)===date);
+  if(!b){b={...src,id:M.uid(),group:key,importId:root,fileDate:date,baseName:src.baseName||src.name,name:(src.baseName||src.name)+' · '+date+' · '+commentGroups[key],kind:'called'};for(const k of ['archived','archivedAt','autoArchived','archiveInfo','funnelLoads','lastFunnelAt','funnelSent','funnelTotal','lastDistribution','keepActive','restoredAt','returnedFromArchive','groupedInto'])delete b[k];s.leadBatches.push(b)}
+  targets.set(key,b);touched.add(b);return b;
+ };
+ let stagesMoved=0;
+ for(const c of changes){
+  const from=c.commentGroup||src.group,key=choices[c.id],dst=target(key),pipeline=s.pipelines.find(p=>p.id===c.pipelineId);
+  if(!c.inLeadBase&&pipeline){
+   const cur=M.stage(s,c),oldStage=stageForGroup(pipeline,from)||initialStage(pipeline),last=(c.stageHistory||[]).at(-1);
+   const free=cur&&cur.kind==='open'&&cur.systemKey!=='cold'&&(untouchedInFunnel(s,c,pipeline)||(last?.auto&&cur.id===oldStage?.id));
+   const to=stageForGroup(pipeline,key)||initialStage(pipeline);
+   if(free&&to&&to.id!==cur.id){moveToStage(c,to,'Статус изменён: '+commentGroups[from]+' → '+commentGroups[key]);stagesMoved++}
+  }else c.next=nextFor(key);
+  c.originalBatchId??=src.importId||src.id;c.groupHistory??=[];c.groupHistory.push({at,from,to:key,by:u.id,batchId:src.id});
+  c.batchId=dst.id;c.commentGroup=key;
+ }
+ touched.add(src);
+ if(!s.clients.some(c=>c.batchId===src.id))src.groupedInto=[...targets.values()].map(b=>b.id);
+ for(const b of touched){
+  if(b.groupedInto)continue;const pr=batchProgress(s,b.id);
+  if(b.archived&&pr.left>0){b.archived=false;delete b.archivedAt;delete b.autoArchived;delete b.archiveInfo}
+  else if(b.archived)b.archiveInfo=archiveSnapshot(s,b);
+ }
+ syncLeads(s);
+ return {moved:changes.length,stagesMoved,batches:[...targets.values()].map(b=>({id:b.id,group:b.group}))};
 }
 function groupExisting(s,u,batchId,choices,fileDate){
  if(!canImport(u,s))throw Error('Нет доступа к распределению базы');
@@ -385,10 +510,9 @@ function groupExisting(s,u,batchId,choices,fileDate){
  const groups=[];
  for(const key of Object.keys(commentGroups)){
   const members=clients.filter(c=>choices[c.id]===key);if(!members.length)continue;
-  const active=false;let stage;
-  if(active){stage=pipe.stages.find(t=>[commentGroups[key],key==='proposal'?'Ждут КП':'Ждут звонка'].includes(t.name)&&t.kind==='open');if(!stage){stage={id:M.uid(),name:key==='proposal'?'Ждут КП':'Ждут звонка',kind:'open'};const i=pipe.stages.findIndex(t=>t.kind!=='open');pipe.stages.splice(i<0?pipe.stages.length:i,0,stage)}}
+  const active=false,stage=null;
   const group={...batch,id:M.uid(),importId:batch.importId||batch.id,group:key,fileDate,baseName:batch.baseName||batch.name,name:(batch.baseName||batch.name)+' · '+fileDate+' · '+commentGroups[key],kind:'called',baseOnly:!active};delete group.groupedInto;groups.push(group);
-  for(const c of members){c.originalBatchId??=batch.id;c.batchId=group.id;c.commentGroup=key;c.inLeadBase=!active;c.baseKind='called';c.stageId=stage?.id||'';c.stage=stage?.name||'';c.stageHistory??=[];c.stageHistory.push({at:M.today(),stageId:c.stageId,reason:'Распределение по комментариям: '+commentGroups[key]});c.next=key==='proposal'?'Подготовить и отправить КП':key==='callback'?'Связаться с клиентом':key==='review'?'Проверить комментарий':'Хранится в общей базе';}
+  for(const c of members){c.originalBatchId??=batch.id;c.batchId=group.id;c.commentGroup=key;c.inLeadBase=!active;c.baseKind='called';c.stageId=stage?.id||'';c.stage=stage?.name||'';c.stageHistory??=[];c.stageHistory.push({at:M.today(),stageId:c.stageId,reason:'Распределение по комментариям: '+commentGroups[key]});c.next=nextFor(key);}
  }
  batch.groupedInto=groups.map(b=>b.id);s.leadBatches.push(...groups);return groups;
 }
@@ -396,7 +520,7 @@ function groupExisting(s,u,batchId,choices,fileDate){
 // ===== Итог работы с лидом, архив распределённых баз, отбор и возврат в работу =====
 const outcomes={client:'Клиент',not_reached:'Не дошли до сделки',proposal:'Отправлено КП',refused:'Отказ',other_solution:'Есть другое решение'};
 const finalKinds=['won','done','lost'];
-function wasOnProposal(s,c){const p=s.pipelines?.find(x=>x.id===c.pipelineId);if(!p)return false;const ids=new Set(p.stages.filter(t=>t.systemKey==='proposal_sent'||norm(t.name)==='отправлено кп').map(t=>t.id));return (c.stageHistory||[]).some(h=>ids.has(h.stageId))||!!c.kpSentAt}
+function wasOnProposal(s,c){const p=s.pipelines?.find(x=>x.id===c.pipelineId);if(!p)return false;const ids=new Set(p.stages.filter(t=>t.systemKey==='proposal_sent'||norm(t.name)==='отправлено кп').map(t=>t.id));return (c.stageHistory||[]).some(h=>ids.has(h.stageId))||!!c.kpSentAt||c.commentGroup==='kp_sent'}
 // Итог по этапу воронки. null — сделка ещё в работе (или лид в базе). clear=false — итог только предположен, менеджеру нужно уточнить.
 function autoOutcome(s,c){
  if(!c||c.inLeadBase)return null;const t=M.stage(s,c);if(!t||!finalKinds.includes(t.kind))return null;
@@ -488,5 +612,5 @@ function reactivate(s,u,ids,opts={}){
  for(const c of ok)returnToBase(c,batch.id,at,'Возврат в базу лидов для повторной работы');
  syncLeads(s);return {batch,count:ok.length,skipped};
 }
-const api={outcomes,autoOutcome,lastOutcome,syncLeads,setOutcome,leadStatus,leadStatuses,leadDate,filterLeads,exportTable,reactivate,archiveSnapshot,isCallDateHeader,guessField,findPhones,findEmails,detectContinuation,mergeContinuation,batchCandidates,batchProgress,archiveBatch,restoreBatch,promoteBatch,promote,groupExisting,commentGroups,classifyComment,importComment,groupedCommit,manualStage,migrateCold,ensureColdStage,ensureProposalStage,acceptIntegrationDeals,ingestIntegration,socialLinks,socialFields,categories,fields,isSales,canImport,upgrade,mapping,preview,commit,distribution,distribute,phone,isCommentHeader,sourceCommentFrom,excelValue,excelNote,sheetBounds,withCellNotes,deriveSourceComment};if(typeof module!=='undefined')module.exports=api;root.LeadModel=api;
+const api={outcomes,autoOutcome,lastOutcome,syncLeads,setOutcome,leadStatus,leadStatuses,leadDate,filterLeads,exportTable,reactivate,archiveSnapshot,isCallDateHeader,guessField,findPhones,findEmails,detectContinuation,mergeContinuation,batchCandidates,batchProgress,archiveBatch,restoreBatch,promoteBatch,promote,groupExisting,regroupBatch,importGroup,clientGroup,classifyCategory,groupStageKeys,statusStages,ensureStatusStages,migrateStatusStages,stageForGroup,baseStatus,initialStage,commentGroups,classifyComment,importComment,groupedCommit,manualStage,migrateCold,ensureColdStage,ensureProposalStage,acceptIntegrationDeals,ingestIntegration,socialLinks,socialFields,categories,fields,isSales,canImport,upgrade,mapping,preview,commit,distribution,distribute,phone,isCommentHeader,sourceCommentFrom,excelValue,excelNote,sheetBounds,withCellNotes,deriveSourceComment};if(typeof module!=='undefined')module.exports=api;root.LeadModel=api;
 })(globalThis);
