@@ -16,6 +16,7 @@ const {mailSettings, createSmtp} = require('./mail.cjs');
 const outbound = require('./outbound.cjs');
 const {createSipuni} = require('./sipuni.cjs');
 const kp = require('./kp.cjs');
+const kpAgent = require('./kp-agent.cjs');
 const pitch = require('./pitch.cjs');
 const {assertExposure, clientIp, cookieIsSecure} = require('./exposure.cjs');
 const {createLoginGuard, LOCK_MESSAGE} = require('./login-guard.cjs');
@@ -658,6 +659,17 @@ async function route(req, res, db, cfg) {
   if (pathname === '/api/kp/suggest' && method === 'POST') {
     requireUser(db, req);
     return send(res, 200, kp.suggestProposal());
+  }
+  if (pathname === '/api/kp/agent' && method === 'POST') {
+    const session = requireUser(db, req);
+    const body = await readJson(req, 16 * 1024);
+    const job = kpAgent.startJob(db, session.user, body, cfg);
+    return send(res, 202, {jobId: job.id, status: 'running'});
+  }
+  const kpAgentJob = pathname.match(/^\/api\/kp\/agent\/([^/]+)$/);
+  if (kpAgentJob && method === 'GET') {
+    const session = requireUser(db, req);
+    return send(res, 200, kpAgent.jobFor(session.user, decodeURIComponent(kpAgentJob[1])));
   }
   const kpFile = pathname.match(/^\/api\/kp\/files\/([^/]+)$/);
   if (kpFile && method === 'GET') {

@@ -1,0 +1,226 @@
+[
+ {
+  "code": "P01",
+  "name": "Чат-бот в одном мессенджере (Telegram или MAX)",
+  "option": false,
+  "parent": "",
+  "price": 65000,
+  "serviceId": "bot"
+ },
+ {
+  "code": "P01-O1",
+  "name": "Доп. опция: второй мессенджер к чат-боту",
+  "option": true,
+  "parent": "P01",
+  "price": 23300,
+  "serviceId": "bot"
+ },
+ {
+  "code": "P02",
+  "name": "ИИ-ассистент в одном мессенджере",
+  "option": false,
+  "parent": "",
+  "price": 80000,
+  "serviceId": "assistant"
+ },
+ {
+  "code": "P02-O1",
+  "name": "Доп. опция: второй мессенджер к ИИ-ассистенту",
+  "option": true,
+  "parent": "P02",
+  "price": 25000,
+  "serviceId": "assistant"
+ },
+ {
+  "code": "P03",
+  "name": "ИИ-ассистент (расширенный)",
+  "option": false,
+  "parent": "",
+  "price": 220000,
+  "serviceId": "assistant"
+ },
+ {
+  "code": "P04",
+  "name": "Мини-CRM (минимальный состав)",
+  "option": false,
+  "parent": "",
+  "price": 200000,
+  "serviceId": "crm"
+ },
+ {
+  "code": "P05",
+  "name": "Мини-CRM (расширенная)",
+  "option": false,
+  "parent": "",
+  "price": 400000,
+  "serviceId": "crm"
+ },
+ {
+  "code": "P06",
+  "name": "Полный контур (минимальный состав)",
+  "option": false,
+  "parent": "",
+  "price": 255000,
+  "serviceId": "contour"
+ },
+ {
+  "code": "P07",
+  "name": "Полный контур (расширенный)",
+  "option": false,
+  "parent": "",
+  "price": 330000,
+  "serviceId": "contour"
+ },
+ {
+  "code": "P08",
+  "name": "Простой контент-завод на n8n (как у агентств)",
+  "option": false,
+  "parent": "",
+  "price": 80000,
+  "serviceId": ""
+ },
+ {
+  "code": "P09",
+  "name": "AI-контент-машина (набор как у студий)",
+  "option": false,
+  "parent": "",
+  "price": 250000,
+  "serviceId": ""
+ },
+ {
+  "code": "P09-O1",
+  "name": "Доп. опция: база материалов и проверка достаточности данных",
+  "option": true,
+  "parent": "P09",
+  "price": 60000,
+  "serviceId": ""
+ },
+ {
+  "code": "P09-O2",
+  "name": "Доп. опция: свои картинки и видео в карточке поста",
+  "option": true,
+  "parent": "P09",
+  "price": 45000,
+  "serviceId": ""
+ },
+ {
+  "code": "P09-O3",
+  "name": "Доп. опции AI-контент-машины: интерфейс и дашборд",
+  "option": true,
+  "parent": "P09",
+  "price": 75000,
+  "serviceId": ""
+ },
+ {
+  "code": "P10",
+  "name": "Экспертный контент-завод (для сложных информационных продуктов)",
+  "option": false,
+  "parent": "",
+  "price": 310000,
+  "serviceId": ""
+ },
+ {
+  "code": "P11",
+  "name": "SEO-машина (работа с сайтом)",
+  "option": false,
+  "parent": "",
+  "price": 150000,
+  "serviceId": ""
+ },
+ {
+  "code": "P11-O1",
+  "name": "Доп. опция к SEO: защита от сбоев, повторных публикаций и потери данных",
+  "option": true,
+  "parent": "P11",
+  "price": 60000,
+  "serviceId": ""
+ },
+ {
+  "code": "P12",
+  "name": "Обработка данных: распознавание документов и сохранение в CRM — один тип документа",
+  "option": false,
+  "parent": "",
+  "price": 120000,
+  "serviceId": ""
+ },
+ {
+  "code": "P12-O1",
+  "name": "Доп. опция: каждый следующий тип документа",
+  "option": true,
+  "parent": "P12",
+  "price": 10000,
+  "serviceId": ""
+ },
+ {
+  "code": "P13",
+  "name": "Обработка данных — пакет до 10 типов документов",
+  "option": false,
+  "parent": "",
+  "price": 250000,
+  "serviceId": ""
+ },
+ {
+  "code": "P13-O1",
+  "name": "Доп. опция: расширенная обработка документов",
+  "option": true,
+  "parent": "P13",
+  "price": 135000,
+  "serviceId": ""
+ },
+ {
+  "code": "P14",
+  "name": "Обработка данных (расширенный состав)",
+  "option": false,
+  "parent": "",
+  "price": 330000,
+  "serviceId": ""
+ },
+ {
+  "code": "P15",
+  "name": "Протокол обучения или сертификат — один тип документа",
+  "option": false,
+  "parent": "",
+  "price": 120000,
+  "serviceId": ""
+ },
+ {
+  "code": "P15-O1",
+  "name": "Доп. опция: каждый следующий тип документа (сертификат, удостоверение, диплом)",
+  "option": true,
+  "parent": "P15",
+  "price": 15000,
+  "serviceId": ""
+ },
+ {
+  "code": "P16",
+  "name": "Протокол + сертификат + удостоверение",
+  "option": false,
+  "parent": "",
+  "price": 280000,
+  "serviceId": ""
+ },
+ {
+  "code": "P17",
+  "name": "Личный кабинет ученика, слушателя или компании-заказчика",
+  "option": false,
+  "parent": "",
+  "price": 185000,
+  "serviceId": ""
+ },
+ {
+  "code": "P18",
+  "name": "Подключение онлайн-оплаты",
+  "option": false,
+  "parent": "",
+  "price": 40000,
+  "serviceId": ""
+ },
+ {
+  "code": "P18-O1",
+  "name": "Доп. опция: выдача доступа и уведомления после оплаты",
+  "option": true,
+  "parent": "P18",
+  "price": 40000,
+  "serviceId": ""
+ }
+]

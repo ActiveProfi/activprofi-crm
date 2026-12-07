@@ -18,6 +18,11 @@ const KP_STYLE = `<style id="kp-simple-style">
 .kp-service-row input{flex:1;min-width:120px}
 .kp-project-doc{margin:0 0 16px}
 #kp-manager-comment{min-height:120px}
+.kp-agent{border:1px solid #b9dde0;border-radius:8px;padding:10px 14px;margin:0 0 12px;background:#f2fafa}
+.kp-agent .actions{margin:6px 0}
+.kp-agent-status{font-size:13px;color:#31576a;margin:4px 0}
+.kp-agent-note{white-space:pre-wrap;font-size:13px;line-height:1.45;color:#163244;background:#fff;border:1px solid #dce6eb;border-radius:8px;padding:10px 12px;margin:8px 0 0;max-height:320px;overflow:auto}
+.kp-agent-extra td{background:#fbfdf6}
 </style>`;
 
 async function kpApi(path, body, method) {
@@ -114,13 +119,13 @@ function kpVariantBlock(index, preset = {}) {
     const on = selected.has(item.id);
     const value = prices[item.id] ?? item.price;
     return `<tr data-kp-service data-service-id="${esc(item.id)}" data-service-name="${esc(item.name)}"><td><label><input class="kp-on" type="checkbox"${on ? ' checked' : ''}><span>${esc(item.name)}</span></label></td><td class="kp-guide">от ${esc(money(item.price))}</td><td><input class="kp-price" type="number" min="0" step="1" value="${esc(value)}" aria-label="Цена для ${esc(item.name)}"${on ? '' : ' disabled'}></td></tr>`;
-  }).join('');
+  }).join('') + (Array.isArray(preset.extraLines) ? preset.extraLines : []).map(item => `<tr data-kp-service data-service-id="${esc(item.serviceId || '')}" data-service-name="${esc(item.name || '')}" class="kp-agent-extra"><td><label><input class="kp-on" type="checkbox" checked><span>${esc(item.name || '')}</span></label></td><td class="kp-guide">из полного прайса</td><td><input class="kp-price" type="number" min="0" step="1" value="${esc(item.price || 0)}" aria-label="Цена для ${esc(item.name || '')}"></td></tr>`).join('');
   const title = index === 0 ? '' : `<p class="hint">Вариант ${index + 1}</p>`;
   return `<section class="kp-variant-box" data-variant data-variant-index="${index}">
     ${title}
     <table class="kp-pick-table"><thead><tr><th>Услуга</th><th>Ориентир</th><th>Цена менеджера, ₽</th></tr></thead><tbody>${rows || '<tr><td colspan="3">В прайсе пока нет услуг.</td></tr>'}</tbody></table>
     <p class="kp-total">от 0 ₽</p>
-    <label class="member-choice"><input class="kp-vfrom" type="checkbox" checked> показывать сумму как «от»</label>
+    <label class="member-choice"><input class="kp-vfrom" type="checkbox"${preset.fromPrice === false ? '' : ' checked'}> показывать сумму как «от»</label>
     <label class="field">Название варианта<input class="kp-vname" value="${esc(preset.name || (index === 0 ? 'Предложение' : 'Вариант ' + (index + 1)))}"></label>
     <label class="field">Срок<input class="kp-vduration" value="${esc(preset.duration || '')}" placeholder="например, от 3 недель"></label>
     <label class="field">Скидка, %<input class="kp-vdiscount" type="number" min="0" max="100" value="${esc(preset.discount || 0)}"></label>
@@ -150,7 +155,7 @@ async function kpBuild(id) {
   const client = state.clients.find(item => item.id === id);
   if (!client || !M.canClient(state, u(), client)) throw Error('Это не ваша сделка');
   const extras = field('Общий срок', 'timeline', '', 'text') + field('Ссылка на интерактивное КП', 'kpLink', client.kpLink || '', 'text') + `<label class="field">Какой вариант выбран для передачи в проект<select name="choice"><option>Предложение</option></select></label>${area('Задача клиента', 'task', client.clientTask || client.description || '')}${area('Решение', 'solution', '')}${area('Этапы', 'stages', '1. Обследование\n2. Настройка\n3. Запуск')}<div class="actions"><button type="button" class="btn" id="kp-add-variant">Добавить ещё вариант</button><button type="button" class="btn" id="kp-preview-btn">Предпросмотр</button></div><div id="kp-extra-variants"></div><iframe class="kp-preview" id="kp-preview-frame" hidden title="Предпросмотр КП"></iframe>`;
-  modal('Собрать КП', `${KP_STYLE}<div id="kp-editor" data-client-id="${esc(client.id)}"><p class="hint">Выберите одну или несколько услуг. В поле цены уже стоит ориентир «от» — оставьте его или укажите свою сумму. Итого — сумма цен менеджера. Подробности состава — в документах проекта: описание от пресейла, ТЗ разработчика и комментарий менеджера для КП.</p>${kpVariantBlock(0)}<details class="kp-extra"><summary>Дополнительно</summary><div class="kp-extra-body">${extras}</div></details></div>`, 'Сохранить версию', async () => {
+  modal('Собрать КП', `${KP_STYLE}<div id="kp-editor" data-client-id="${esc(client.id)}">${kpAgentPanel()}<p class="hint">Выберите одну или несколько услуг. В поле цены уже стоит ориентир «от» — оставьте его или укажите свою сумму. Итого — сумма цен менеджера. Подробности состава — в документах проекта: описание от пресейла, ТЗ разработчика и комментарий менеджера для КП.</p>${kpVariantBlock(0)}<details class="kp-extra"><summary>Дополнительно</summary><div class="kp-extra-body">${extras}</div></details></div>`, 'Сохранить версию', async () => {
     const documentKp = kpReadForm();
     if (!documentKp.variants.length) throw Error('Выберите хотя бы одну услугу и укажите цену');
     let data;
@@ -174,6 +179,10 @@ async function kpBuild(id) {
     kpRefreshTotals();
     if (count >= 2) event.currentTarget.hidden = true;
   });
+  root.querySelector('#kp-agent-btn')?.addEventListener('click', event => {
+    event.preventDefault();
+    kpRunAgent(client, root);
+  });
   root.querySelector('#kp-preview-btn')?.addEventListener('click', async () => {
     try {
       const data = await kpApi('/api/kp/preview', {clientId: client.id, document: kpReadForm()});
@@ -183,6 +192,91 @@ async function kpBuild(id) {
     } catch (error) { toast(error.message); }
   });
   kpRefreshTotals();
+}
+
+function kpAgentPanel() {
+  if (!['admin', 'sales'].includes(u()?.role)) return '';
+  return `<section class="kp-agent"><div class="actions"><button type="button" class="btn primary" id="kp-agent-btn">Собрать КП агентом</button></div><p class="hint">ИИ-агент «КП-мастер» (YandexGPT) прочитает карточку проекта и сделки, описание от пресейла, ТЗ разработчика, комментарий менеджера и прайс, затем заполнит форму черновиком. Ничего не сохраняется и не отправляется: проверьте, поправьте и нажмите «Сохранить версию» сами.</p><p class="kp-agent-status" id="kp-agent-status" hidden></p><div class="kp-agent-note" id="kp-agent-note" hidden></div></section>`;
+}
+
+async function kpAgentRequest(path, body) {
+  const response = await fetch(path, {
+    method: body ? 'POST' : 'GET',
+    headers: {'Content-Type': 'application/json', 'X-Requested-With': 'ActivProfi'},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw Error(data.error || 'Агент КП не ответил. Попробуйте ещё раз.');
+  return data;
+}
+
+async function kpRunAgent(client, root) {
+  const button = root.querySelector('#kp-agent-btn');
+  const status = root.querySelector('#kp-agent-status');
+  const note = root.querySelector('#kp-agent-note');
+  if (!button || button.disabled) return;
+  if (root.dataset.agentFilled && !window.confirm('Форма уже заполнена агентом. Собрать черновик заново? Ваши правки в форме заменятся.')) return;
+  button.disabled = true;
+  status.hidden = false;
+  status.textContent = 'Агент читает материалы проекта и готовит черновик. Обычно это 20–90 секунд…';
+  try {
+    if (!kpCatalogue.length) await loadKp();
+    const started = await kpAgentRequest('/api/kp/agent', {clientId: client.id});
+    let data = started;
+    const deadline = Date.now() + 5 * 60 * 1000;
+    while (data.status === 'running' || !data.status) {
+      if (Date.now() > deadline) throw Error('Агент думает дольше пяти минут. Попробуйте ещё раз позже.');
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      if (!document.body.contains(root)) return;
+      data = await kpAgentRequest('/api/kp/agent/' + encodeURIComponent(started.jobId));
+      if (data.status === 'running') status.textContent = 'Агент готовит черновик… ' + (data.seconds || 0) + ' с';
+    }
+    if (data.status === 'error') throw Error(data.error || 'Агент не смог подготовить черновик');
+    kpApplyAgent(root, data.result);
+    root.dataset.agentFilled = '1';
+    const count = (data.result.form?.variants || []).length;
+    status.textContent = count ? 'Черновик готов: вариантов — ' + count + '. Он ещё не сохранён — проверьте цены и текст, затем нажмите «Сохранить версию».' : 'Агенту не хватило данных для вариантов. Смотрите записку ниже.';
+    note.hidden = false;
+    note.textContent = kpAgentNoteText(data.result);
+  } catch (error) {
+    status.hidden = false;
+    status.textContent = error.message;
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function kpAgentNoteText(result) {
+  const src = result.sources || {};
+  const doc = (label, item) => label + ': ' + (item ? item.name + (item.problem ? ' — ' + item.problem : item.cut ? ' (прочитано начало)' : '') : 'не загружено');
+  const head = ['Записка менеджеру (клиенту не показывается)', 'Источники: проект — ' + (src.project || 'не привязан') + '; ' + doc('описание от пресейла', src.presale) + '; ' + doc('ТЗ', src.tz) + '; комментарий менеджера — ' + (src.comment ? 'есть' : 'нет') + '.'];
+  const sums = (result.draft?.variants || []).map(variant => '«' + variant.name + '»: ' + variant.lines.map(item => item.code + (item.qty > 1 ? ' ×' + item.qty : '')).join(' + ') + ' = от ' + money(variant.total) + (variant.discount ? ', с промокодом AKTIV10: от ' + money(variant.totalPromo) : ''));
+  if (sums.length) head.push('Позиции прайса: ' + sums.join('; ') + '.');
+  return head.join('\n') + '\n\n' + (result.note || '');
+}
+
+function kpApplyAgent(root, result) {
+  const form = result.form || {};
+  const set = (name, value) => { const input = root.querySelector('[name=' + name + ']'); if (input && value) input.value = value; };
+  set('task', form.task);
+  set('solution', form.solution);
+  set('stages', form.stages);
+  set('timeline', form.timeline);
+  const variants = (form.variants || []).slice(0, 3);
+  if (variants.length) {
+    const first = root.querySelector('[data-variant]');
+    if (first) first.outerHTML = kpVariantBlock(0, variants[0]);
+    const extra = root.querySelector('#kp-extra-variants');
+    if (extra) extra.innerHTML = variants.slice(1).map((variant, index) => kpVariantBlock(index + 1, variant)).join('');
+    const add = root.querySelector('#kp-add-variant');
+    if (add) add.hidden = variants.length >= 3;
+  }
+  const details = root.querySelector('.kp-extra');
+  if (details) details.open = true;
+  kpRefreshTotals();
+  const choice = root.querySelector('[name=choice]');
+  if (choice && form.choice) { choice.value = form.choice; }
 }
 
 function kpSend(id) {
