@@ -274,7 +274,7 @@ function applyPipelines(state, user, incoming) {
   state.pipelines = incoming;
 }
 
-const PROJECT_SHELL = ['title', 'client', 'type', 'status', 'progress', 'deadline', 'next', 'leaderId', 'pmId', 'members', 'start', 'due', 'budget', 'description'];
+const PROJECT_SHELL = ['title', 'client', 'type', 'status', 'progress', 'deadline', 'next', 'leaderId', 'pmId', 'members', 'start', 'due', 'budget', 'description', 'kpManagerComment'];
 
 function applyProjects(state, user, presented, incoming) {
   const prev = indexById(presented.projects, 'проект');

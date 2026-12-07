@@ -18,11 +18,13 @@ const DEFAULT_TEMPLATE = {
   footer: 'АктивПрофи · студия автоматизации',
 };
 
+// Актуальный прайс для менеджера (07.12.2026). Цены — ориентир «от»; в КП менеджер ставит свою сумму.
+// Справочник CRM: четыре услуги для сборки КП и статистики (решение Ксении, 07.12.2026, t441u). Цены — ориентир «от» из прайса менеджера (минимальный состав). Подробности состава — в описании пресейла, ТЗ и комментарии менеджера.
 const DEFAULT_CATALOGUE = [
-  {id: 'survey', name: 'Обследование и программа запуска', description: 'Интервью, карта процесса и план на две недели', unit: 'проект', price: 126000, days: 14},
-  {id: 'portal', name: 'Учебный портал', description: 'Курсы, группы и базовая отчётность', unit: 'проект', price: 99000, days: 14},
-  {id: 'launch', name: 'Запуск и сопровождение', description: 'Настройка, обучение администраторов и первый поток', unit: 'проект', price: 214000, days: 45},
-  {id: 'cabinets', name: 'Кабинеты, отчёты и интеграции', description: 'Личные кабинеты, расширенные отчёты и обмен данными', unit: 'проект', price: 625000, days: 90},
+  {id: 'bot', name: 'Чат-бот', description: 'Бот в мессенджере: запись, заявки и напоминания', unit: 'проект', price: 65000, days: 0},
+  {id: 'assistant', name: 'ИИ-ассистент', description: 'Ассистент в мессенджере: отвечает клиентам и передаёт сложные вопросы менеджеру', unit: 'проект', price: 80000, days: 0},
+  {id: 'crm', name: 'CRM', description: 'Мини-CRM: заявки, клиенты и сделки в одном месте', unit: 'проект', price: 200000, days: 0},
+  {id: 'contour', name: 'Контур', description: 'Интеграция и полный цикл: бот, ассистент и CRM в одной связке', unit: 'проект', price: 255000, days: 0},
 ];
 
 const FONT_CANDIDATES = [
@@ -129,6 +131,7 @@ function saveCatalogue(db, user, body) {
 function cleanDocument(input) {
   const variants = (Array.isArray(input?.variants) ? input.variants : []).slice(0, 3).map(variant => {
     const lines = (Array.isArray(variant?.lines) ? variant.lines : []).slice(0, 30).map(line => ({
+      serviceId: clip(line?.serviceId, 40),
       name: clip(line?.name, 160),
       description: clip(line?.description, 400),
       unit: clip(line?.unit, 40) || 'шт.',
