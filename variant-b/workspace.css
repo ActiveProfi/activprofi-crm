@@ -70,3 +70,5 @@
 .kp-preview{width:100%;height:420px;border:1px solid #d5e3ea;background:#fff;margin-top:8px}
 .kp-service-row{display:grid;grid-template-columns:1.3fr 1.5fr .7fr .7fr .6fr;gap:6px;margin:6px 0}
 @media(max-width:900px){.kp-variants,.kp-line{grid-template-columns:1fr}}
+
+.back-bar{margin:0 0 14px}.back-btn{font-weight:600;border-color:var(--accent,#00858e);color:var(--accent,#00858e);background:#fff;min-height:40px;padding:8px 16px}.back-btn:hover{background:#e8f6f7}
