@@ -10,6 +10,55 @@ aliases.phone.push('телефоны','телефоны компании (все
 aliases.email.push('эл почта (email) компании','эл почта','email компании');
 const splitContacts=v=>String(v||'').split(/[\n;,]+/).map(v=>v.trim()).filter(Boolean);
 const phone=v=>{let n=String(v??'').replace(/\D/g,'');if(n.length===11&&n[0]==='8')n='7'+n.slice(1);if(n.length===10&&n[0]==='9')n='7'+n;return n};
+
+// Дополнительные колонки: у компании часто несколько колонок с телефонами и почтой (стационарный, мобильный, бесплатный).
+// Они складываются в одно поле, поэтому их можно назначать нескольким колонкам сразу.
+fields.phoneMore='Ещё телефон (добавится к телефону)';fields.emailMore='Ещё email (добавится к email)';
+const multiFields=['socials','contactBundle','phoneMore','emailMore'];
+const phoneRe=/(?:\+\s*7|(?<![\d])8|(?<![\d])7)[\s\-().]*\d(?:[\s\-().]*\d){9}(?!\d)/g;
+function findPhones(text){
+ const found=[];for(const m of String(text??'').matchAll(phoneRe)){const raw=m[0].trim(),digits=raw.replace(/\D/g,'');if(digits.length!==11)continue;
+  // 7XXXXXXXXXX без плюса и разделителей похоже на ИНН/ОГРН, а не на телефон.
+  if(digits[0]==='7'&&!/^\+/.test(raw)&&!/[\s\-().]/.test(raw))continue;
+  found.push(raw)}
+ return found;
+}
+function findEmails(text){
+ const found=[];for(const m of String(text??'').matchAll(/[^\s@,;:()<>"'«»]+@[^\s@,;:()<>"'«»]+\.[a-zа-я]{2,}/gi)){const v=m[0].replace(/^[.\-_]+|[.,;]+$/g,'').toLowerCase();if(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)&&!found.includes(v))found.push(v)}
+ return found;
+}
+// Запасное распознавание колонки по смыслу заголовка («Мобильный телефон компании», «Whatsapp*…», «Сайт»…).
+function guessField(title){
+ const t=norm(title).replace(/ё/g,'е');
+ if(!t||/аудио|запис|пост|публикаци|заголовок|описание|адрес|индекс|часы|рейтинг|отзыв|факс|сумма|дата/.test(t))return '';
+ if(/(?:^|\s)(?:whats?app|ватсап[а-яa-z0-9]*|вотсап[а-яa-z0-9]*|вацап[а-яa-z0-9]*)/.test(t))return 'whatsapp';
+ if(/(?:^|\s)(?:telegram|телеграм[а-яa-z0-9]*|tg|тг)(?:\s|$|\*|\()/.test(t))return 'telegram';
+ if(/(?:^|\s)(?:viber|вайбер[а-яa-z0-9]*)/.test(t))return '';
+ if(/(?:^|\s)(?:vk|vkontakte|вк|вконтакте)(?:\s|$|\*|\()/.test(t))return 'vk';
+ if(/(?:^|\s)(?:instagram|инстаграм[а-яa-z0-9]*)/.test(t))return 'instagram';
+ if(/^(?:сайт[а-яa-z0-9]*|веб ?сайт[а-яa-z0-9]*|website|web site|site|url|ссылка на сайт)(?:\s|$|\()/.test(t))return 'contactBundle';
+ if(/(?:^|\s)(?:e ?mail|эл почт[а-яa-z0-9]*|электронн[а-яa-z0-9]+ почт[а-яa-z0-9]*|почт[аыу]|емейл|имейл|mail)(?:\s|$|\*|\()/.test(t))return 'email';
+ if(/(?:^|\s)(?:мобильн[а-яa-z0-9]*|стационарн[а-яa-z0-9]*|городск[а-яa-z0-9]*|рабоч[а-яa-z0-9]+ телефон|контактн[а-яa-z0-9]+ телефон|телефон[а-яa-z0-9]*|тел|phone[а-яa-z0-9]*|mobile|моб|бесплатн[а-яa-z0-9]*\s+номер)(?:\s|$|\*|\()/.test(t))return 'phone';
+ if(/^(?:название|наименование|название компании|наименование компании|название организации|наименование организации|фирма|юрлицо)(?:\s|$|\()/.test(t)&&!/сайт|товар|рубрик/.test(t))return 'company';
+ return '';
+}
+// Формат колл-центра: у компании название только в первой строке, ниже идут её дополнительные телефоны и результаты звонков.
+function nameColumns(map){return (map||[]).map((k,i)=>k==='company'||k==='name'?i:-1).filter(i=>i>=0)}
+function detectContinuation(rows,map){
+ const cols=nameColumns(map);if(!cols.length)return false;let named=false;
+ for(const r of rows||[]){if(!(r||[]).some(v=>String(v??'').trim()))continue;const has=cols.some(j=>String(r[j]??'').trim());if(has)named=true;else if(named)return true}
+ return false;
+}
+function mergeContinuation(rows,map){
+ const cols=nameColumns(map);if(!cols.length)return rows.map((row,i)=>({row,i,merged:0}));
+ const groups=[];
+ rows.forEach((row,i)=>{
+  const has=cols.some(j=>String(row[j]??'').trim()),last=groups.at(-1);
+  if(!has&&last){row.forEach((v,j)=>{const t=String(v??'').trim();if(!t)return;const cur=String(last.row[j]??'').trim();const parts=cur?cur.split('\n'):[];if(!parts.includes(t))parts.push(t);last.row[j]=parts.join('\n')});last.merged++;return}
+  groups.push({row:[...row.map(v=>String(v??''))],i,merged:0});
+ });
+ return groups;
+}
 const category=u=>(!u.permissionsUntil||u.permissionsUntil>=new Date().toISOString().slice(0,10))&&u.assignmentCategory?u.assignmentCategory:u.role;
 const isSales=u=>!!categories[category(u)],canImport=(u,s={})=>M.has(s,u,'leads.manage')&&!M.onProbation(u);
 const socialFields={socials:'Соцсети — ссылки на профили',telegram:'Telegram',vk:'ВКонтакте',instagram:'Instagram',whatsapp:'WhatsApp',ok:'Одноклассники'};
@@ -105,8 +154,10 @@ function isCommentHeader(header){
  // \w не включает кириллицу, поэтому русские заголовки ищем по основе слова.
  return /коммент|примеч|заметк|результат\s+звон|итог\s+(?:звон|обзвон|разговор)|(?:^|[^a-z])(?:notes?|comments?|remarks?)(?:$|[^a-z])/.test(title);
 }
+// В выгрузке колл-центра результат звонка лежит под заголовком «Дата:13.11.2026».
+const isCallDateHeader=h=>/^дата:?\s*\d{1,2}[.\-/]\d{1,2}[.\-/]\d{2,4}$/i.test(String(h??'').trim());
 function sourceCommentFrom(headers,row,map){
- const parts=[];(row||[]).forEach((v,i)=>{const text=String(v??'').trim();if(!text)return;if((map&&map[i]==='notes')||isCommentHeader(headers?.[i]))parts.push(text)});
+ const parts=[];(row||[]).forEach((v,i)=>{const text=String(v??'').trim();if(!text)return;if((map&&map[i]==='notes')||isCommentHeader(headers?.[i])||isCallDateHeader(headers?.[i]))parts.push(text)});
  return [...new Set(parts)].join('\n');
 }
 // Текст ячейки Excel: формула, rich text и подпись ссылки не должны превращаться в пустую строку.
@@ -174,27 +225,43 @@ function mapping(headers,rows){
   const title=norm(h),samples=(rows||[]).map(r=>String(r[i]??'').trim()).filter(Boolean).slice(0,30);
   if(/запись|пост|публикаци|post|publication/.test(title))return '';
   let k=Object.keys(aliases).find(k=>(['socials','contactBundle'].includes(k)||!used.has(k))&&(aliases[k].includes(title)||Object.keys(socialFields).includes(k)&&aliases[k].some(a=>title===a+' профиль'||title===a+' ссылка')));
+  if(!k){const g=guessField(h);if(g){if(g==='phone'&&used.has('phone'))k='phoneMore';else if(g==='email'&&used.has('email'))k='emailMore';else if(multiFields.includes(g)||!used.has(g))k=g}}
   const isProfile=v=>{try{const links=socialLinks({socials:v});return links.length>0&&!links.some(x=>/\/(wall|video|photo|topic|reel|stories|p\/)/i.test(new URL(x).pathname))}catch{return false}};
   // "Профиль" can mean a campaign/search profile, not a person's URL.
   if(k==='socials'&&samples.length&&!samples.some(isProfile))k='';
   if(!k&&samples.length&&samples.every(isProfile)&&!/источник|source/.test(title))k='socials';
   if(!k&&isCommentHeader(h)&&!used.has('notes'))k='notes';
-  if(k)used.add(k);return k||'';
+  if(k&&!multiFields.includes(k))used.add(k);return k||'';
  });
 }
 function preview(s,headers,rows,map,opts){
  if(!opts.name?.trim())throw Error('Укажите название базы');
  const cold=(opts.kind||'cold')==='cold',p=s.pipelines.find(p=>p.id===opts.pipelineId);if(!p)throw Error('Выберите воронку');
  const fallback=cold?(p.stages.find(t=>t.systemKey==='cold'||norm(t.name)==='холод')||{id:'cold-'+p.id,name:'ХОЛОД',kind:'open'}):p.stages.find(t=>t.id===opts.stageId);if(!fallback)throw Error('Выберите этап');
- const chosen=map.filter(k=>k&&!['socials','contactBundle'].includes(k));if(new Set(chosen).size!==chosen.length)throw Error('Одно поле карточки нельзя назначить двум колонкам');
- if(!map.some(k=>['phone','email','contactBundle',...Object.keys(socialFields)].includes(k)))throw Error('Сопоставьте телефон, email или профиль соцсети');
+ const chosen=map.filter(k=>k&&!multiFields.includes(k));if(new Set(chosen).size!==chosen.length)throw Error('Одно поле карточки нельзя назначить двум колонкам');
+ const hasContactColumn=map.some(k=>['phone','phoneMore','email','emailMore','contactBundle',...Object.keys(socialFields)].includes(k));
  const phones=new Set(s.clients.flatMap(c=>[c.phone,...(c.phones||[])].map(phone)).filter(Boolean)),emails=new Set(s.clients.flatMap(c=>[c.email,...(c.emails||[])].map(norm)).filter(Boolean));
  const profiles=new Set(s.clients.flatMap(c=>{try{return socialLinks(c)}catch{return []}}));
- return rows.filter(r=>r.some(v=>String(v??'').trim())).map((row,i)=>{
-  let data={},extra=[];row.forEach((v,j)=>{v=String(v??'').trim();if(map[j])data[map[j]]=['socials','contactBundle'].includes(map[j])&&data[map[j]]?data[map[j]]+'\n'+v:v;else if(v)extra.push((headers[j]||'Колонка '+(j+1))+': '+v)});
+ const nonEmpty=rows.filter(r=>r.some(v=>String(v??'').trim()));
+ const units=opts.mergeContinuation?mergeContinuation(nonEmpty,map):nonEmpty.map((row,i)=>({row,i,merged:0}));
+ const out=units.map(({row,i,merged})=>{
+  let data={},extra=[];row.forEach((v,j)=>{v=String(v??'').trim();if(map[j])data[map[j]]=multiFields.includes(map[j])&&data[map[j]]?data[map[j]]+'\n'+v:v;else if(v)extra.push((headers[j]||'Колонка '+(j+1))+': '+v)});
   let errors=[];
-  data.phones=[...new Set(splitContacts(data.phone).map(v=>v.replace(/^tel:\/*/i,'')))];
-  data.emails=[...new Set(splitContacts(data.email).map(v=>v.replace(/^mailto:/i,'').toLowerCase()))];
+  const seenPhone=new Set();
+  data.phones=splitContacts([data.phone,data.phoneMore].filter(Boolean).join('\n')).flatMap(v=>{v=v.replace(/^tel:\/*/i,'');if(/[a-zа-я]/i.test(v)){const f=findPhones(v);if(f.length)return f}return [v]}).filter(v=>{const key=phone(v)||v;if(seenPhone.has(key))return false;seenPhone.add(key);return true});
+  data.emails=[...new Set(splitContacts([data.email,data.emailMore].filter(Boolean).join('\n')).map(v=>v.replace(/^mailto:/i,'').toLowerCase()))];
+  delete data.phoneMore;delete data.emailMore;
+  const commentText=row.filter((v,j)=>map[j]==='notes'||isCommentHeader(headers?.[j])||isCallDateHeader(headers?.[j])).map(v=>String(v??'')).join('\n');
+  // Почта из комментария оператора («дала эл. почту для КП…») тоже контакт.
+  for(const mail of findEmails(commentText))if(!data.emails.includes(mail)){data.emails.push(mail);extra.push('Email найден в комментарии: '+mail)}
+  if(!data.phones.length||(!data.emails.length&&!Object.keys(socialFields).some(k=>String(data[k]||'').trim()))){
+   // Запасной вариант: ищем телефон и email по всем ячейкам строки.
+   const all=row.map(v=>String(v??'')).join('\n'),found=[];
+   if(!data.phones.length)for(const v of findPhones(all)){const key=phone(v);if(!seenPhone.has(key)){seenPhone.add(key);data.phones.push(v);found.push(v)}}
+   if(!data.emails.length)for(const mail of findEmails(all))if(!data.emails.includes(mail)){data.emails.push(mail);found.push(mail)}
+   if(found.length)extra.push('Контакт найден в тексте строки, колонка не была сопоставлена: '+found.join('; '));
+  }
+  if(merged)extra.push('Объединено строк файла: '+(merged+1)+' (строки без названия — дополнительные телефоны этой компании)');
   data.phone=data.phones[0]||'';data.email=data.emails[0]||'';const pn=phone(data.phone);
   if(data.phones.length>1)extra.push('Все телефоны: '+data.phones.join('; '));
   if(data.emails.length>1)extra.push('Все email: '+data.emails.join('; '));
@@ -218,8 +285,10 @@ function preview(s,headers,rows,map,opts){
   const duplicate=data.phones.some(v=>phones.has(phone(v)))||data.emails.some(v=>emails.has(norm(v)))||links.some(x=>profiles.has(x));
   const status=errors.length?'error':duplicate?'duplicate':'ready';if(status==='ready'){data.phones.forEach(v=>phones.add(phone(v)));data.emails.forEach(v=>emails.add(norm(v)));links.forEach(x=>profiles.add(x))}
   const sourceComment=sourceCommentFrom(headers,row,map);
-  return {row:i+(opts.headerRow||1)+1,status,warning,reason:errors.join('; ')||(duplicate?'Контакт уже в CRM / выше в файле (телефон, email или профиль)':''),data:{...data,name:data.name||data.company||data.phone||data.email||links[0],company:data.company||'',amount:+amount||0,source:data.source||opts.source||opts.name,stageId:stage?.id,notes:[data.notes,...extra].filter(Boolean),sourceComment}};
+  return {row:i+(opts.headerRow||1)+1,merged,status,warning,reason:errors.join('; ')||(duplicate?'Контакт уже в CRM / выше в файле (телефон, email или профиль)':''),data:{...data,name:data.name||data.company||data.phone||data.email||links[0],company:data.company||'',amount:+amount||0,source:data.source||opts.source||opts.name,stageId:stage?.id,notes:[data.notes,...extra].filter(Boolean),sourceComment}};
  });
+ if(!hasContactColumn&&!out.some(r=>r.data.phones.length||r.data.emails.length||r.data.socials))throw Error('Сопоставьте телефон, email или профиль соцсети');
+ return out;
 }
 function manualStage(s,pipelineId){const p=s.pipelines.find(p=>p.id===pipelineId);if(!p)throw Error('Воронка не найдена');let t=p.stages.find(t=>norm(t.name)==='новый'&&t.kind==='open'&&t.systemKey!=='cold');if(!t){t={id:M.uid(),name:'Новый',kind:'open'};p.stages.splice(p.stages[0]?.systemKey==='cold'?1:0,0,t)}return t}
 function ensureColdStage(s,pipelineId){const p=s.pipelines.find(p=>p.id===pipelineId);if(!p)throw Error('Воронка не найдена');let stage=p.stages.find(t=>t.systemKey==='cold'||norm(t.name)==='холод');if(!stage)stage={id:'cold-'+p.id,name:'ХОЛОД',kind:'open'};stage.systemKey='cold';stage.name='ХОЛОД';stage.kind='open';p.stages=[stage,...p.stages.filter(t=>t.id!==stage.id)];return stage}
@@ -316,5 +385,5 @@ function groupExisting(s,u,batchId,choices,fileDate){
  }
  batch.groupedInto=groups.map(b=>b.id);s.leadBatches.push(...groups);return groups;
 }
-const api={batchCandidates,batchProgress,archiveBatch,restoreBatch,promoteBatch,promote,groupExisting,commentGroups,classifyComment,importComment,groupedCommit,manualStage,migrateCold,ensureColdStage,ensureProposalStage,acceptIntegrationDeals,ingestIntegration,socialLinks,socialFields,categories,fields,isSales,canImport,upgrade,mapping,preview,commit,distribution,distribute,phone,isCommentHeader,sourceCommentFrom,excelValue,excelNote,sheetBounds,withCellNotes,deriveSourceComment};if(typeof module!=='undefined')module.exports=api;root.LeadModel=api;
+const api={isCallDateHeader,guessField,findPhones,findEmails,detectContinuation,mergeContinuation,batchCandidates,batchProgress,archiveBatch,restoreBatch,promoteBatch,promote,groupExisting,commentGroups,classifyComment,importComment,groupedCommit,manualStage,migrateCold,ensureColdStage,ensureProposalStage,acceptIntegrationDeals,ingestIntegration,socialLinks,socialFields,categories,fields,isSales,canImport,upgrade,mapping,preview,commit,distribution,distribute,phone,isCommentHeader,sourceCommentFrom,excelValue,excelNote,sheetBounds,withCellNotes,deriveSourceComment};if(typeof module!=='undefined')module.exports=api;root.LeadModel=api;
 })(globalThis);
