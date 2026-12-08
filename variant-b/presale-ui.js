@@ -142,7 +142,7 @@ function presalePaint() {
 
 function presaleDetail(r, data) {
   const join = r.meetingLink ? `<a class="btn primary" href="${esc(r.meetingLink)}" target="_blank" rel="noopener noreferrer">Подключиться к Телемосту ↗</a>` : '';
-  const make = r.rights.manage && r.rights.open && !r.meetingLink ? (data.telemost.configured ? '<button class="btn" type="button" data-ps="telemost">Создать встречу в Телемосте</button>' : '') : '';
+  const make = r.rights.manage && r.rights.open && !r.meetingLink ? (data.telemost.configured ? '<button class="btn" type="button" data-ps="telemost">Создать встречу в Телемосте</button>' : '<small class="muted">Телемост не подключён: ссылку на встречу вставьте через «Изменить заявку».</small>') : '';
   const edit = r.rights.manage ? '<button class="btn" type="button" data-ps="edit">Изменить заявку</button>' : '';
   const over = r.hoursLeft < 0 ? `<p class="ps-warn">Часы сверх лимита: ${esc(-r.hoursLeft)} ч. Они учитываются, только если менеджер заранее согласовал их письменно.</p>` : '';
   const tabs = PRESALE_TABS.map(([key, label]) => `<button type="button" class="ps-tab ${presaleTab === key ? 'active' : ''}" data-ps="tab" data-id="${key}">${label}${key === 'answers' && r.inbox?.length ? ` <b class="inbox-count">${r.inbox.length}</b>` : ''}${key === 'checklist' && r.openCount ? ` <small>${r.openCount}</small>` : ''}</button>`).join('');
