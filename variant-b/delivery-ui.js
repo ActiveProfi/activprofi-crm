@@ -164,9 +164,50 @@ function callNote(note){
  const link=safe?` <a href="${esc(record)}" target="_blank" rel="noopener noreferrer">Запись</a>`:'';
  return `<p>${esc(text)}${link}</p>`;
 }
+// CRM-17: одно компактное окно заметок на клиента (новые сверху) и свёрнутый блок «Данные из базы».
+let noteCallTarget=null; // {clientId,id,at,label} — к какому звонку пишем заметку
+function noteDateLabel(d){return d?d.label:''}
+function clientNotesBlock(client){
+ const split=typeof ClientFeed!=='undefined'?ClientFeed.splitClientNotes(client):{notes:[],base:[]};
+ const canEdit=M.has(state,u(),'clients.edit');
+ const target=noteCallTarget&&noteCallTarget.clientId===client.id?noteCallTarget:null;
+ const lines=split.notes.map(n=>{
+  const callTag=n.forCall?`<span class="note-call-tag">Звонок${n.callAt?' '+esc(noteDateLabel(n.callAt)):''}</span>`:'';
+  const when=n.created?esc(noteDateLabel(n.created)):'без даты';
+  return `<li class="client-note-line"><span class="note-when">${when}</span>${callTag}<span class="note-text">${esc(n.text)}</span>${n.author?`<span class="note-author">${esc(n.author)}</span>`:''}</li>`;
+ }).join('');
+ const form=canEdit?`<form id="client-note" class="note-form client-note-form"><input type="hidden" name="forCall" value="${esc(target?target.id:'')}"><input type="hidden" name="callAt" value="${esc(target?target.at:'')}"><input name="note" aria-label="Заметка клиента" required placeholder="${target?'Заметка к звонку…':'Итог разговора…'}" autocomplete="off"><button class="btn primary">Добавить</button></form>${target?`<p class="note-target">Заметка будет привязана к звонку${target.label?' '+esc(target.label):''} <button type="button" class="link-btn" data-note-call-clear="1">отвязать</button></p>`:''}`:'';
+ const base=split.base.length?`<details class="base-data"><summary>Данные из базы · ${split.base.length}</summary><dl>${split.base.map(b=>{
+   const url=/^https?:\/\/\S+$/i.test(b.value)?b.value:'';
+   const val=url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${b.recording?'Прослушать запись':'Открыть ссылку'}</a>`:esc(b.value);
+   const btn=b.recording&&canEdit?` <button type="button" class="btn btn-small" data-note-call="${esc(b.id)}" data-note-call-at="${esc(b.at||'')}">Заметка к звонку</button>`:'';
+   return `<div><dt>${esc(b.label)}</dt><dd>${val}${btn}</dd></div>`;
+  }).join('')}</dl></details>`:'';
+ return `<section class="client-notes" id="client-notes"><div class="client-notes-head"><h3>Заметки</h3><small>${split.notes.length}</small></div>${form}<ol class="client-notes-list">${lines||'<li class="hint">Заметок пока нет.</li>'}</ol></section>${base}`;
+}
+function latestNoteLine(client){
+ const split=typeof ClientFeed!=='undefined'?ClientFeed.splitClientNotes(client):{notes:[]};
+ const n=split.notes[0];if(!n)return '';
+ const callTag=n.forCall?` · Звонок${n.callAt?' '+esc(noteDateLabel(n.callAt)):''}`:'';
+ return `<p class="latest-note" title="Последняя заметка"><small>Последняя заметка${n.created?' · '+esc(noteDateLabel(n.created)):''}${callTag}</small><span>${esc(n.text)}</span></p>`;
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('[data-note-call],[data-note-call-clear]');if(!b)return;
+ if(b.dataset.noteCallClear){noteCallTarget=null}
+ else{const at=b.dataset.noteCallAt||'';const d=typeof ClientFeed!=='undefined'?ClientFeed.normDate(at):null;noteCallTarget={clientId:selected,id:b.dataset.noteCall,at,label:d?d.label:''}}
+ const keep={win:window.scrollY,list:document.querySelector('.client-list')?.scrollTop||0};
+ render();
+ window.scrollTo(0,keep.win);const l=document.querySelector('.client-list');if(l)l.scrollTop=keep.list;
+ const input=document.querySelector('#client-note input[name=note]');if(input&&!b.dataset.noteCallClear){input.focus({preventScroll:true});document.querySelector('#client-notes')?.scrollIntoView({block:'nearest'})}
+});
 function clientTimeline(client){
  const feed=typeof ClientFeed!=='undefined'?ClientFeed.clientFeed(state,client):[];
- const rows=feed.map(item=>`<div class="next-action"><strong>${esc(item.label)}</strong><small>${esc(item.at||'')}</small><p>${esc(item.text)}</p>${item.id&&client.project?action('Заявка в поддержку','support-from',client.id+':'+item.id):''}</div>`).join('');
+ const rows=feed.map(item=>{
+  const when=item.at&&typeof ClientFeed!=='undefined'?ClientFeed.normDate(item.at):null;
+  const rec=item.record&&(/^\/api\/sipuni\/record\?id=[\w.%:-]+$/.test(item.record)||/^https:\/\//i.test(item.record))?` <a href="${esc(item.record)}" target="_blank" rel="noopener noreferrer">Запись</a>`:'';
+  const noteBtn=item.kind==='call'&&item.id&&M.has(state,u(),'clients.edit')?`<button type="button" class="btn btn-small" data-note-call="${esc(item.id)}" data-note-call-at="${esc(item.at||'')}">Заметка к звонку</button>`:'';
+  return `<div class="next-action${item.kind==='call'?' feed-call':''}"><strong>${esc(item.label)}</strong><small>${esc(when?when.label:(item.at||''))}</small><p>${esc(item.text)}${rec}</p>${noteBtn}${item.id&&item.kind!=='call'&&client.project?action('Заявка в поддержку','support-from',client.id+':'+item.id):''}</div>`;
+ }).join('');
  const sales=(state.tasks||[]).filter(task=>task.clientId===client.id&&!task.projectId);
  const salesRows=sales.map(task=>`<div class="next-action"><strong>${esc(task.kind==='todo'?'Дело':'Задача')}</strong><small>до ${esc(task.due||'')} · ${esc(task.status)}</small><p>${esc(task.title)}</p>${task.status==='Готово'?'':action('Готово','sales-done',task.id)}</div>`).join('');
  const history=(client.stageHistory||[]).map(item=>{
@@ -175,7 +216,7 @@ function clientTimeline(client){
   const label=item.stageId?(stage?.name||'Этап'):'База лидов';
   return `<p><small>${esc(item.at||'')} · ${esc(label)}${item.reason?' · '+esc(item.reason):''}</small></p>`;
  }).join('');
- return `<h3 style="margin-top:22px" id="client-feed-title">Лента клиента</h3><p class="hint">Письма, Telegram, звонки и заметки в одном списке. Старые записи тоже здесь.</p><div class="timeline" id="client-feed">${rows||'<p>Пока пусто. Напишите итог разговора ниже.</p>'}</div><h3 id="sales-tasks">Задачи и дела</h3><div class="actions">${action('Задача','sales-task',client.id)}${action('Дело','sales-todo',client.id)}${client.project?action('Заявка в поддержку','support-ask',client.id):''}</div>${salesRows||'<p class="hint">Задача или дело по этому клиенту, без проекта. Попадёт в «Кого не забыть» и в уведомления.</p>'}<h3>История этапов</h3><div class="timeline">${history||'<p>История появится, когда лид сменит этап.</p>'}</div>`;
+ return `<h3 style="margin-top:22px" id="client-feed-title">Лента клиента</h3><p class="hint">Письма, Telegram и звонки. Заметки — в блоке «Заметки» выше.</p><div class="timeline" id="client-feed">${rows||'<p>Пока пусто. Напишите итог разговора ниже.</p>'}</div><h3 id="sales-tasks">Задачи и дела</h3><div class="actions">${action('Задача','sales-task',client.id)}${action('Дело','sales-todo',client.id)}${client.project?action('Заявка в поддержку','support-ask',client.id):''}</div>${salesRows||'<p class="hint">Задача или дело по этому клиенту, без проекта. Попадёт в «Кого не забыть» и в уведомления.</p>'}<h3>История этапов</h3><div class="timeline">${history||'<p>История появится, когда лид сменит этап.</p>'}</div>`;
 }
 let dragProject='';
 document.addEventListener('dragstart',event=>{const card=event.target.closest('[data-drag-project]');if(!card)return;dragProject=card.dataset.dragProject;event.dataTransfer.setData('text/plain',dragProject);event.dataTransfer.effectAllowed='move'});

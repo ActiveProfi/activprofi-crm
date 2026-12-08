@@ -11,3 +11,30 @@
 .mailing-toolbar{flex-wrap:wrap;max-width:100%;min-width:0}
 .mailing-toolbar select{flex:0 1 auto;min-width:0;max-width:min(240px,100%)}
 .mailing-toolbar .btn{flex:0 0 auto;max-width:100%}
+
+/* CRM-17: одно окно заметок, «Данные из базы», последняя заметка в шапке карточки */
+.client-notes{border:1px solid #dce6eb;border-radius:8px;background:#fff;margin:14px 0;padding:10px 12px}
+.client-notes-head{display:flex;align-items:baseline;gap:8px}
+.client-notes-head h3{margin:0;font-size:15px}
+.client-notes-head small{color:#6c7e89}
+.client-note-form{display:flex;gap:8px;margin:8px 0}
+.client-note-form input[name=note]{flex:1;min-width:0;border:1px solid #dce6eb;border-radius:6px;padding:8px 10px}
+.note-target{margin:0 0 6px;font-size:12px;color:#0b6b72}
+.link-btn{border:0;background:none;color:#00858e;text-decoration:underline;padding:0;font-size:12px}
+.client-notes-list{list-style:none;margin:6px 0 0;padding:0;max-height:260px;overflow:auto}
+.client-note-line{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;padding:5px 0;border-top:1px solid #eef3f6;font-size:13px;line-height:1.35}
+.client-note-line .note-when{flex:0 0 auto;color:#6c7e89;font-size:11px;min-width:92px}
+.client-note-line .note-text{flex:1 1 200px;white-space:pre-wrap;overflow-wrap:anywhere}
+.client-note-line .note-author{color:#8a9aa5;font-size:11px}
+.note-call-tag{flex:0 0 auto;background:#e6f5f5;color:#0b6b72;border-radius:10px;padding:1px 8px;font-size:11px}
+.latest-note{margin:6px 0 0;padding:6px 10px;background:#f4fbfb;border-left:3px solid #00858e;border-radius:4px;font-size:13px}
+.latest-note small{display:block;color:#6c7e89;font-size:11px}
+.latest-note span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap}
+.base-data{border:1px solid #e5ebef;border-radius:8px;margin:10px 0;padding:6px 12px;background:#fafcfd}
+.base-data summary{cursor:pointer;font-weight:600;font-size:13px;color:#345565}
+.base-data dl{margin:6px 0 2px;display:grid;grid-template-columns:minmax(120px,220px) 1fr;gap:3px 12px;font-size:12px}
+.base-data dl>div{display:contents}
+.base-data dt{color:#6c7e89}
+.base-data dd{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.btn-small{padding:3px 8px;font-size:11px;margin-left:6px}
+.feed-call .btn-small{margin:6px 0 0}
