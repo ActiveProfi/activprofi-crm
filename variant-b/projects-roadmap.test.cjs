@@ -18,11 +18,21 @@ test('Project leader and PM selects list all active employees, sorted, with role
   assert.equal(M.normalizeProjectTeam(users, users[0], {leaderId: 'v', pmId: 'e', members: []}, null).pmId, 'e');
 });
 
-test('Roadmap rows span the full grid width and tasks without dates are shown in a «Без сроков» group', () => {
-  const css = fs.readFileSync(path.join(__dirname, 'workspace.css'), 'utf8');
-  assert.match(css, /\.road-axis>\.road-row\{grid-column:1\/-1\}/);
+test('Project roadmap is the classic compact Gantt: task table on the left, day/week timeline on the right', () => {
   const app = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
-  const road = app.slice(app.indexOf('function roadView(){'), app.indexOf('\n', app.indexOf('function roadView(){')));
-  assert.match(road, /Без сроков · \$\{undated\.length\}/);
-  assert.match(road, /задач: \$\{ts\.length\}/);
+  assert.match(app, /function roadView\(\)\{return ganttView\(\)\}/);
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /<script src="gantt-ui\.js"><\/script>/);
+  assert.match(html, /<link rel="stylesheet" href="gantt\.css">/);
+  const g = fs.readFileSync(path.join(__dirname, 'gantt-ui.js'), 'utf8');
+  for (const col of ['Задача', 'Роль', 'Исполнитель', 'Начало', 'Срок', 'Длит.', 'Статус']) assert.ok(g.includes(`>${col}</div>`), col);
+  assert.match(g, /class="link" data-action="task"/);
+  assert.match(g, /без сроков/);
+  assert.match(g, /scaleBtn\('day', 'День'\)/);
+  assert.match(g, /scaleBtn\('week', 'Неделя'\)/);
+  assert.match(g, /g-today-line/);
+  assert.match(g, /overdue/);
+  const css = fs.readFileSync(path.join(__dirname, 'gantt.css'), 'utf8');
+  assert.match(css, /\.g-row\{display:flex;height:34px/);
+  assert.match(css, /\.g-left\{position:sticky;left:0/);
 });
