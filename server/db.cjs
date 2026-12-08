@@ -297,6 +297,18 @@ function migrate(db) {
       created_at TEXT NOT NULL
     );
   `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS kp_client_docs (
+      id TEXT PRIMARY KEY,
+      client_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      name TEXT NOT NULL,
+      mime TEXT NOT NULL,
+      bytes BLOB NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_kp_client_docs_client ON kp_client_docs(client_id);
+  `);
   const kp = db.get('SELECT id FROM schema_migrations WHERE id = ?', '006-kp');
   if (!kp) db.run('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', '006-kp', new Date().toISOString());
   db.exec(`

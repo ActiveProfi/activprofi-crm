@@ -128,7 +128,7 @@ test('проверка ответа: только позиции прайса, �
   // форма: P06 -> Контур в справочнике, P18 отдельной строкой
   assert.deepEqual(result.form.variants[0].serviceIds, ['contour']);
   assert.equal(result.form.variants[0].prices.contour, 255000);
-  assert.deepEqual(result.form.variants[0].extraLines, [{serviceId: 'P18', name: 'P18 Подключение онлайн-оплаты', price: 40000}]);
+  assert.deepEqual(result.form.variants[0].extraLines, [{serviceId: 'P18', name: 'P18 Подключение онлайн-оплаты', qty: 1, price: 40000}]);
   const late = agent.validateDraft({variants: [{name: 'A', promo: true, lines: [{code: 'P01'}]}]}, {now: new Date('2027-01-02T00:00:00Z')});
   assert.equal(late.draft.variants[0].discount, 0);
   assert.throws(() => agent.validateDraft(null), /не в том формате/);
@@ -200,8 +200,8 @@ test('эндпоинт агента: права, мок YandexGPT, данные 
     assert.equal(result.draft.variants[1].total, 145000);
     assert.equal(result.draft.variants[1].totalPromo, 130500);
     assert.equal(result.draft.choice, 'Ассистент в двух мессенджерах');
-    assert.deepEqual(result.form.variants[1].prices, {assistant: 105000});
-    assert.equal(result.form.variants[1].extraLines[0].serviceId, 'P18');
+    assert.deepEqual(result.form.variants[1].prices, {assistant: 80000});
+    assert.deepEqual(result.form.variants[1].extraLines.map(item => item.serviceId), ['P02-O1', 'P18']);
     assert.match(result.note, /Отчество клиента/);
     assert.equal(result.sources.presale.name, 'Описание пресейла.docx');
     assert.equal(result.sources.comment, true);
@@ -291,4 +291,222 @@ test('записка: другие ключи и пустая записка', (
   const empty = agent.validateDraft({variants: [{name: 'A', lines: [{code: 'P01'}, {code: 'P99'}]}]}, {now});
   assert.match(empty.note, /не написал записку/);
   assert.match(empty.note, /Проверка CRM[\s\S]*P99/);
+});
+
+// ---------- окно «Собрать КП»: выбор продуктов, комментарий, расшифровка, файлы, правки ----------
+
+function listen(answers, calls) {
+  return mockFetch(answers, calls);
+}
+
+async function boot(answers, calls) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-kp-agent2-'));
+  const app = await start({
+    host: '127.0.0.1', port: 0, databasePath: path.join(dir, 'crm.sqlite'),
+    seedDemo: true, seedPassword: 'demo-pass-1', adminLogin: 'admin', adminPassword: 'admin-pass-1', adminName: 'Ксения',
+    sessionDays: 2, cookieSecure: false, telegramMock: true, telegramPoll: false, telegramBotToken: '',
+    ycApiKey: 'test-key-not-real', ycFolderId: 'folder-test', ycModel: 'yandexgpt/latest', ycFetch: listen(answers, calls),
+  });
+  return app;
+}
+
+async function runAgent(port, cookie, body) {
+  const started = await request(port, 'POST', '/api/kp/agent', {cookie, body});
+  assert.equal(started.status, 202, JSON.stringify(started.json));
+  const done = await waitJob(port, cookie, started.json.jobId);
+  return done.json;
+}
+
+test('агент без файлов и расшифровки: только выбор продуктов и комментарий; пустой ответ модели не даёт «вариантов нет»', async () => {
+  const calls = []; const answers = [];
+  const app = await boot(answers, calls);
+  try {
+    const elena = await login(app.port, 'elena', 'demo-pass-1');
+    // клиент 4 — без проекта, без документов
+    const saved = await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {clientId: '4', comment: 'Салон красоты, хотят запись и напоминания. Клиент ценит скорость.'}});
+    assert.equal(saved.status, 200, JSON.stringify(saved.json));
+    assert.equal(saved.json.inputs.commentWhere, 'сделка');
+    answers.push(modelAnswer({variants: []}));
+    const result = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01'}, {code: 'P18'}]})).result;
+    assert.ok(result, 'должен быть результат');
+    assert.equal(result.draft.variants.length, 1);
+    assert.deepEqual(result.draft.variants[0].lines.map(item => item.code), ['P01', 'P18']);
+    assert.equal(result.draft.variants[0].total, 105000);
+    assert.match(result.note, /CRM собрала вариант из выбранных/);
+    assert.equal(result.sources.presale, null);
+    assert.equal(result.sources.comment, true);
+    const prompt = calls[0].body.messages[1].text;
+    assert.match(prompt, /ВЫБОР МЕНЕДЖЕРА[\s\S]*- P01 Чат-бот[\s\S]*- P18 Подключение/);
+    assert.match(prompt, /Салон красоты, хотят запись/);
+    assert.match(prompt, /ОПИСАНИЕ ОТ ПРЕСЕЙЛА\n— нет: файл не загружен/);
+    assert.match(calls[0].body.messages[0].text, /КП составляй ВСЕГДА/);
+    // выбранный продукт добавляется в первый вариант, если модель его пропустила
+    answers.push(modelAnswer({variants: [{name: 'Только ассистент', promo: true, lines: [{code: 'P02'}]}]}));
+    const second = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P04'}]})).result;
+    assert.deepEqual(second.draft.variants[0].lines.map(item => item.code), ['P02', 'P04']);
+    assert.match(second.note, /P04 добавлена в первый вариант/);
+    // Контур покрывает выбранные ассистента и CRM
+    answers.push(modelAnswer({variants: [{name: 'Контур', promo: false, lines: [{code: 'P06'}]}]}));
+    const third = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P02'}, {code: 'P06'}]})).result;
+    assert.deepEqual(third.draft.variants[0].lines.map(item => item.code), ['P06']);
+    assert.equal(third.draft.variants[0].discount, 0);
+  } finally { await app.close(); }
+});
+
+test('явная цена менеджера: из выбора, из комментария и из правок; неявная цена берётся из прайса', async () => {
+  const calls = []; const answers = [];
+  const app = await boot(answers, calls);
+  try {
+    const elena = await login(app.port, 'elena', 'demo-pass-1');
+    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {clientId: '4', comment: 'Договорились на 70 000 за бота.'}});
+    // модель называет цену 70 000 (она есть в комментарии) и выдуманную 12 345 для ассистента
+    answers.push(modelAnswer({variants: [{name: 'Бот и ассистент', promo: true, lines: [{code: 'P01', price: 70000}, {code: 'P02', price: 12345}]}]}));
+    const first = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01'}, {code: 'P02'}]})).result;
+    const lines = first.draft.variants[0].lines;
+    assert.deepEqual(lines.map(item => [item.code, item.price, item.custom]), [['P01', 70000, true], ['P02', 80000, false]]);
+    assert.match(first.note, /Цены менеджера вне прайса[\s\S]*P01 — 70\s000 ₽ вместо 65\s000 ₽/);
+    assert.match(first.note, /12\s345 ₽ для P02 не названа менеджером/);
+    // цена, вручную поставленная в форме, сохраняется даже без поля price у модели
+    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {clientId: '4', comment: ''}});
+    answers.push(modelAnswer({variants: [{name: 'Бот', promo: true, lines: [{code: 'P01'}]}]}));
+    const second = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01', price: 59000}]})).result;
+    assert.equal(second.draft.variants[0].lines[0].price, 59000);
+    assert.equal(second.form.variants[0].prices.bot, 59000);
+    assert.match(calls.at(-1).body.messages[1].text, /цена менеджера: 59\s000 ₽ \(указана вручную/);
+    // правки: «поменяй цену на 90 000» разрешает цену 90 000
+    answers.push(modelAnswer({variants: [{name: 'Бот', promo: true, lines: [{code: 'P01', price: 90000}]}]}));
+    const third = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01'}], edits: 'поменяй цену на 90 000', previous: second.draft})).result;
+    assert.equal(third.draft.variants[0].lines[0].price, 90000);
+    assert.equal(third.regenerated, true);
+  } finally { await app.close(); }
+});
+
+test('перегенерация: предыдущий черновик и правки уходят в модель, цены менеджера сохраняются, «убери ассистента» не возвращает его', async () => {
+  const calls = []; const answers = [];
+  const app = await boot(answers, calls);
+  try {
+    const elena = await login(app.port, 'elena', 'demo-pass-1');
+    answers.push(modelAnswer({variants: [{name: 'Бот и ассистент', promo: true, lines: [{code: 'P01', price: 70000}, {code: 'P02'}]}], note: {prepared: 'ok'}}));
+    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {clientId: '4', comment: 'бот за 70000'}});
+    const first = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01'}, {code: 'P02'}]})).result;
+    assert.equal(first.draft.variants[0].lines[0].price, 70000);
+    // без правок и без черновика — понятные ошибки
+    const noEdits = await request(app.port, 'POST', '/api/kp/agent', {cookie: elena, body: {clientId: '4', previous: first.draft, edits: ''}});
+    assert.equal(noEdits.status, 400);
+    assert.match(noEdits.json.error, /что поменять/);
+    const noPrev = await request(app.port, 'POST', '/api/kp/agent', {cookie: elena, body: {clientId: '4', edits: 'сделай официальнее'}});
+    assert.equal(noPrev.status, 400);
+    // модель убирает ассистента и забывает поле price у бота: цена менеджера 70 000 остаётся
+    answers.push(modelAnswer({task: 'Уважаемые коллеги, предлагаем…', variants: [{name: 'Бот', promo: true, lines: [{code: 'P01'}]}]}));
+    const form = {...first.draft, task: 'Текст, который менеджер поправил руками'};
+    const second = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01'}], previous: form, edits: 'сделай стиль официальнее, убери ассистента'})).result;
+    assert.deepEqual(second.draft.variants[0].lines.map(item => [item.code, item.price, item.custom]), [['P01', 70000, true]]);
+    assert.equal(second.draft.task, 'Уважаемые коллеги, предлагаем…');
+    const text = calls.at(-1).body.messages[1].text;
+    assert.match(text, /ПРЕДЫДУЩИЙ ЧЕРНОВИК[\s\S]*Текст, который менеджер поправил руками/);
+    assert.match(text, /"code":"P01","qty":1,"price":70000/);
+    assert.match(text, /ПРАВКИ МЕНЕДЖЕРА[\s\S]*<<<ПРАВКИ>>>\nсделай стиль официальнее, убери ассистента\n<<<КОНЕЦ ПРАВОК>>>/);
+    assert.match(text, /<<<ДАННЫЕ>>>[\s\S]*бот за 70000/);
+    assert.match(calls.at(-1).body.messages[0].text, /РЕЖИМ ПРАВОК/);
+    // если модель после правок вернула пустые варианты — остаётся предыдущий черновик
+    answers.push(modelAnswer({variants: []}));
+    const third = (await runAgent(app.port, elena, {clientId: '4', selected: [], previous: second.draft, edits: 'сделай короче'})).result;
+    assert.equal(third.draft.variants[0].lines[0].code, 'P01');
+    assert.match(third.note, /оставлены варианты предыдущего черновика/);
+  } finally { await app.close(); }
+});
+
+test('поля окна: комментарий в проект или сделку, расшифровка встречи, автоподстановка из Телемоста, права', async () => {
+  const calls = []; const answers = [];
+  const app = await boot(answers, calls);
+  try {
+    const elena = await login(app.port, 'elena', 'demo-pass-1');
+    const oleg = await login(app.port, 'oleg', 'demo-pass-1');
+    const maria = await login(app.port, 'maria', 'demo-pass-1');
+    // клиент 1 привязан к проекту 1, elena состоит в проекте
+    const saved = await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {clientId: '1', comment: 'Акцент на скорости', meetingText: 'Клиент: «хотим бота». Саммари: бот и напоминания.'}});
+    assert.equal(saved.status, 200, JSON.stringify(saved.json));
+    assert.equal(saved.json.inputs.projectId, '1');
+    assert.equal(saved.json.inputs.commentWhere, 'проект');
+    assert.equal(saved.json.state.projects.find(item => item.id === '1').kpManagerComment, 'Акцент на скорости');
+    assert.equal(saved.json.state.clients.find(item => item.id === '1').kpMeetingText, 'Клиент: «хотим бота». Саммари: бот и напоминания.');
+    const got = await request(app.port, 'GET', '/api/kp/inputs?clientId=1', {cookie: elena});
+    assert.equal(got.json.inputs.comment, 'Акцент на скорости');
+    assert.equal(got.json.inputs.meetingAuto, null);
+    // чужая сделка и не те роли
+    assert.equal((await request(app.port, 'GET', '/api/kp/inputs?clientId=1', {cookie: oleg})).status, 403);
+    assert.equal((await request(app.port, 'PUT', '/api/kp/inputs', {cookie: oleg, body: {clientId: '1', comment: 'взлом'}})).status, 403);
+    assert.equal((await request(app.port, 'GET', '/api/kp/inputs?clientId=1', {cookie: maria})).status, 403);
+    // автоподстановка: встреча Телемоста с расшифровкой в CRM, ручного текста нет
+    command(app.db, {id: 'admin'}, state => {
+      state.clients.find(item => item.id === '2').kpMeetingText = '';
+      state.communications.push({id: 'cm1', kind: 'meeting', provider: 'telemost', entityType: 'client', entityId: '2', title: 'Знакомство', createdAt: '2026-12-05T10:00:00Z', summary: 'Нужен ассистент для вечерних заявок', transcript: 'Менеджер: добрый день…'});
+      state.communications.push({id: 'cm2', kind: 'meeting', provider: 'zoom', entityType: 'client', entityId: '2', title: 'Без текста', createdAt: '2026-12-06T10:00:00Z'});
+    });
+    const auto = await request(app.port, 'GET', '/api/kp/inputs?clientId=2', {cookie: elena});
+    assert.match(auto.json.inputs.meetingAuto.source, /Телемост «Знакомство» от 2026-12-05/);
+    assert.match(auto.json.inputs.meetingAuto.text, /Саммари встречи:\nНужен ассистент[\s\S]*Расшифровка:\nМенеджер: добрый день/);
+    answers.push(modelAnswer());
+    const run1 = (await runAgent(app.port, elena, {clientId: '2', selected: [{code: 'P02'}]})).result;
+    assert.match(calls.at(-1).body.messages[1].text, /РАСШИФРОВКА ВИДЕОВСТРЕЧИ С КЛИЕНТОМ И САММАРИ \(Телемост «Знакомство» от 2026-12-05, из CRM\)\nСаммари встречи:\nНужен ассистент/);
+    assert.match(run1.sources.meeting, /Телемост/);
+    // ручной текст важнее автоподстановки
+    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {clientId: '2', meetingText: 'Мой текст встречи'}});
+    answers.push(modelAnswer());
+    await runAgent(app.port, elena, {clientId: '2', selected: [{code: 'P02'}]});
+    assert.match(calls.at(-1).body.messages[1].text, /\(вставлено менеджером\)\nМой текст встречи/);
+  } finally { await app.close(); }
+});
+
+test('файлы пресейла и ТЗ: в проект сделки или к сделке, проверка формата и размера, чтение агентом', async () => {
+  const calls = []; const answers = [];
+  const app = await boot(answers, calls);
+  try {
+    const elena = await login(app.port, 'elena', 'demo-pass-1');
+    const oleg = await login(app.port, 'oleg', 'demo-pass-1');
+    const docx = makeDocx(['Нужен бот для записи на стрижку']);
+    // сделка 1 с проектом: файл попадает в «Документы для КП» проекта
+    const up = await request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {clientId: '1', role: 'presale', name: 'пресейл.docx', data: docx.toString('base64')}});
+    assert.equal(up.status, 200, JSON.stringify(up.json).slice(0, 300));
+    assert.equal(up.json.readable, true);
+    assert.deepEqual([up.json.inputs.presale.name, up.json.inputs.presale.where], ['пресейл.docx', 'проект']);
+    const material = up.json.state.materials.find(item => item.projectId === '1' && item.role === 'presale');
+    assert.equal(material.name, 'пресейл.docx');
+    // сделка 4 без проекта: файл хранится у сделки, повторная загрузка заменяет
+    const txt1 = await request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {clientId: '4', role: 'tz', name: 'тз.txt', data: Buffer.from('ТЗ: версия 1').toString('base64')}});
+    assert.equal(txt1.json.inputs.tz.where, 'сделка');
+    await request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {clientId: '4', role: 'tz', name: 'тз-v2.txt', data: 'data:text/plain;base64,' + Buffer.from('ТЗ: версия 2, нужна оплата').toString('base64')}});
+    assert.equal(app.db.get('SELECT COUNT(*) AS n FROM kp_client_docs WHERE client_id = ?', '4').n, 1);
+    assert.equal((await request(app.port, 'GET', '/api/kp/inputs?clientId=4', {cookie: elena})).json.inputs.tz.name, 'тз-v2.txt');
+    // отказы
+    const bad = async body => request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {clientId: '4', role: 'tz', ...body}});
+    assert.match((await bad({name: 'a.exe', data: 'QQ=='})).json.error, /pdf, docx или txt/);
+    assert.match((await bad({name: 'a.pdf', data: Buffer.from('не pdf').toString('base64')})).json.error, /не PDF/);
+    assert.match((await bad({name: 'a.docx', data: Buffer.from('xx').toString('base64')})).json.error, /не docx/);
+    assert.match((await bad({name: 'a.txt', data: Buffer.alloc(2 * 1024 * 1024 + 10, 65).toString('base64')})).json.error, /больше 2 МБ/);
+    assert.match((await bad({name: 'a.txt', data: ''})).json.error, /пустой/);
+    assert.match((await bad({role: 'other', name: 'a.txt', data: 'QQ=='})).json.error, /пресейл или ТЗ/);
+    assert.equal((await request(app.port, 'POST', '/api/kp/inputs/file', {cookie: oleg, body: {clientId: '1', role: 'tz', name: 'a.txt', data: 'QQ=='}})).status, 403);
+    // нечитаемый pdf сообщает о проблеме, но сохраняется
+    const scan = await request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {clientId: '4', role: 'presale', name: 'скан.pdf', data: Buffer.from('%PDF-1.4 пусто').toString('base64')}});
+    assert.equal(scan.status, 200);
+    assert.equal(scan.json.readable, false);
+    assert.ok(scan.json.problem);
+    // агент читает оба источника
+    answers.push(modelAnswer());
+    const result = (await runAgent(app.port, elena, {clientId: '1', selected: [{code: 'P01'}]})).result;
+    assert.match(calls.at(-1).body.messages[1].text, /Нужен бот для записи на стрижку/);
+    assert.equal(result.sources.presale.name, 'пресейл.docx');
+    answers.push(modelAnswer());
+    await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01'}]});
+    assert.match(calls.at(-1).body.messages[1].text, /ТЗ: версия 2, нужна оплата/);
+    // «Собрать КП» отдаёт позиции прайса для свёрнутого блока
+    const kp = await request(app.port, 'GET', '/api/kp', {cookie: elena});
+    assert.equal(kp.json.positions.length, 24);
+    assert.ok(!kp.json.positions.some(item => ['P01', 'P02', 'P04', 'P06'].includes(item.code)));
+  } finally { await app.close(); }
+});
+
+test('числа менеджера: 70 000, 90к, 12,5 тыс', () => {
+  assert.deepEqual([...agent.numbersIn('цена 70 000 или 90к; 12,5 тыс; 40 клиентов')].sort((a, b) => a - b), [40, 12500, 70000, 90000]);
 });

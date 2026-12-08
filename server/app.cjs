@@ -17,6 +17,7 @@ const outbound = require('./outbound.cjs');
 const {createSipuni} = require('./sipuni.cjs');
 const kp = require('./kp.cjs');
 const kpAgent = require('./kp-agent.cjs');
+const kpInputs = require('./kp-inputs.cjs');
 const pitch = require('./pitch.cjs');
 const {assertExposure, clientIp, cookieIsSecure} = require('./exposure.cjs');
 const {createLoginGuard, LOCK_MESSAGE} = require('./login-guard.cjs');
@@ -634,7 +635,7 @@ async function route(req, res, db, cfg) {
 
   if (pathname === '/api/kp' && method === 'GET') {
     requireUser(db, req);
-    return send(res, 200, {template: kp.templateOf(db), catalogue: kp.catalogueOf(db)});
+    return send(res, 200, {template: kp.templateOf(db), catalogue: kp.catalogueOf(db), positions: kpAgent.positions()});
   }
   if (pathname === '/api/kp/template' && method === 'PUT') {
     const session = requireUser(db, req);
@@ -660,9 +661,21 @@ async function route(req, res, db, cfg) {
     requireUser(db, req);
     return send(res, 200, kp.suggestProposal());
   }
+  if (pathname === '/api/kp/inputs' && method === 'GET') {
+    const session = requireUser(db, req);
+    return send(res, 200, {inputs: kpInputs.getInputs(db, session.user, url.searchParams.get('clientId'))});
+  }
+  if (pathname === '/api/kp/inputs' && method === 'PUT') {
+    const session = requireUser(db, req);
+    return send(res, 200, kpInputs.saveInputs(db, session.user, await readJson(req, 128 * 1024)));
+  }
+  if (pathname === '/api/kp/inputs/file' && method === 'POST') {
+    const session = requireUser(db, req);
+    return send(res, 200, await kpInputs.saveFile(db, session.user, await readJson(req, 4 * 1024 * 1024)));
+  }
   if (pathname === '/api/kp/agent' && method === 'POST') {
     const session = requireUser(db, req);
-    const body = await readJson(req, 16 * 1024);
+    const body = await readJson(req, 64 * 1024);
     const job = kpAgent.startJob(db, session.user, body, cfg);
     return send(res, 202, {jobId: job.id, status: 'running'});
   }
