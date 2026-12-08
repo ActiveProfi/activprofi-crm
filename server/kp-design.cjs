@@ -128,6 +128,12 @@ function cleanDesign(raw, fixes = []) {
   const t2 = ensure(text, bg, 7);
   if (t2 !== text) fixes.push('Дизайн: цвет текста ' + text + ' на фоне ' + bg + ' — контраст ' + contrast(text, bg).toFixed(1) + ' ниже нормы, исправлен на ' + t2 + ' (WCAG AA).');
   text = t2;
+  // Кнопки и плашки должны быть видны на фоне страницы (≥ 3:1 к фону): иначе белая кнопка на белом или кислотный цвет.
+  for (const [name, value] of [['основной', primary], ['акцентный', accent]]) {
+    const fixed = ensure(value, bg, 3);
+    if (fixed !== value) { fixes.push('Дизайн: ' + name + ' цвет ' + value + ' почти не виден на фоне ' + bg + ' — скорректирован до ' + fixed + '.'); if (name === 'основной') primary = fixed; else accent = fixed; }
+  }
+  { const h = parseHex(accent); const max = Math.max(...h), min = Math.min(...h); if (!max || (max - min) / max < 0.2) { fixes.push('Дизайн: акцентный цвет ' + accent + ' без цвета — взят акцент стиля ' + base.palette.accent + '.'); accent = ensure(base.palette.accent, bg, 3); } }
   const pBtn = buttonColor(primary);
   if (pBtn.fill !== primary) fixes.push('Дизайн: основной цвет ' + primary + ' — надпись на кнопке читалась плохо, цвет скорректирован до ' + pBtn.fill + '.');
   const aBtn = buttonColor(accent);

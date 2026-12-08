@@ -6,3 +6,8 @@
 .kp-doc-slot{margin:0 0 12px}
 .kp-doc-slot h3{margin:0 0 8px;font-size:16px}
 .kp-project-doc textarea{min-height:120px}
+
+/* CRM-17: строка фильтров в «Клиентах» переносится и не выходит за ширину страницы */
+.mailing-toolbar{flex-wrap:wrap;max-width:100%;min-width:0}
+.mailing-toolbar select{flex:0 1 auto;min-width:0;max-width:min(240px,100%)}
+.mailing-toolbar .btn{flex:0 0 auto;max-width:100%}

@@ -707,6 +707,9 @@ test('тема страницы: палитра проверяется на ко
   const report = kpDesign.contrastReport(bad);
   for (const item of report) assert.ok(item.ratio >= 4.5, item.name + ' контраст ' + item.ratio);
   assert.ok(kpDesign.contrast(bad.vars.text, bad.vars.bg) >= 7, 'основной текст ≥ 7:1');
+  // Белый акцент на белом фоне и кислотный зелёный — кнопки видны на фоне (≥ 3:1)
+  const neon = kpDesign.cleanDesign({style: 'corporate', primary: '#00FF00', accent: '#FFFFFF', bg: '#FFFFFF', text: '#000000'}, []);
+  assert.ok(kpDesign.contrast(neon.vars.accent, neon.vars.bg) >= 3 && kpDesign.contrast(neon.vars.primary, neon.vars.bg) >= 3);
   // Мусор вместо цветов и названий → тема по умолчанию стиля
   const junk = kpDesign.cleanDesign({style: 'nope', layout: 'x', fonts: 'Comic Sans', primary: 'red', accent: 'javascript:1', bg: '', text: '#12'}, []);
   assert.ok(kpDesign.STYLES[junk.style] && kpDesign.LAYOUTS[junk.layout] && kpDesign.FONTS[junk.fonts]);
