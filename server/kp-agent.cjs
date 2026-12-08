@@ -251,9 +251,10 @@ function systemPrompt() {
 }
 
 function agentSettings(cfg = {}) {
-  const folder = String(cfg.ycFolderId || process.env.YC_FOLDER_ID || '').trim();
+  const pick = (name, envName) => String(Object.prototype.hasOwnProperty.call(cfg, name) ? (cfg[name] ?? '') : (process.env[envName] || '')).trim();
+  const folder = pick('ycFolderId', 'YC_FOLDER_ID');
   return {
-    apiKey: String(cfg.ycApiKey || process.env.YC_API_KEY || '').trim(),
+    apiKey: pick('ycApiKey', 'YC_API_KEY'),
     folder,
     model: String(cfg.ycModel || process.env.YC_MODEL || 'yandexgpt/latest').trim(),
     fallback: String(cfg.ycFallbackModel ?? process.env.YC_FALLBACK_MODEL ?? 'yandexgpt-lite/latest').trim(),
