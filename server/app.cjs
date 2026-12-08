@@ -23,6 +23,7 @@ const {assertExposure, clientIp, cookieIsSecure} = require('./exposure.cjs');
 const {createLoginGuard, LOCK_MESSAGE} = require('./login-guard.cjs');
 const notify = require('./notify.cjs');
 const presale = require('./presale.cjs');
+const employees = require('./employees.cjs');
 const {imapSettings, createMailInbox} = require('./imap.cjs');
 
 const telegramByDb = new WeakMap();
@@ -259,6 +260,7 @@ async function route(req, res, db, cfg) {
       throw new HttpError(401, 'Неверный логин или пароль');
     }
     loginGuard.success(login);
+    try { employees.markLogin(db, found.id); } catch { /* список сотрудников не должен мешать входу */ }
     db.run('DELETE FROM sessions WHERE expires_at <= ?', new Date().toISOString());
     const token = store.createSession(db, found.id, cfg.sessionDays);
     return send(res, 200, {user: store.publicUser(found.user)}, {'Set-Cookie': cookie(token, cfg, false, cookieIsSecure(req, cfg))});
@@ -311,6 +313,12 @@ async function route(req, res, db, cfg) {
     const body = await readJson(req);
     if (!body.state || typeof body.state !== 'object') throw new HttpError(400, 'Нет данных для сохранения');
     return send(res, 200, mergeWorkspace(db, session.user, body.revision, body.state));
+  }
+
+  if (pathname === '/api/employees' && method === 'GET') {
+    const session = requireUser(db, req);
+    if (session.user.role !== 'admin') throw new HttpError(403, 'Список сотрудников видит только администратор');
+    return send(res, 200, {employees: employees.listEmployees(db, store.load(db))});
   }
 
   if (pathname === '/api/users' && method === 'GET') {
