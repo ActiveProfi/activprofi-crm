@@ -265,6 +265,13 @@ test('one Sipuni extension belongs to one employee', async () => {
   }
 });
 
+// Время в формате выгрузки Sipuni (дд.мм.гггг чч:мм:сс, московское время).
+function moscowStamp(ms) {
+  const parts = new Intl.DateTimeFormat('en-GB', {timeZone: 'Europe/Moscow', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'}).formatToParts(new Date(ms));
+  const g = type => parts.find(part => part.type === type).value;
+  return `${g('day')}.${g('month')}.${g('year')} ${g('hour') === '24' ? '00' : g('hour')}:${g('minute')}:${g('second')}`;
+}
+
 test('only admin can dismiss an unknown number, and the stats poll does not bring the same call back', async () => {
   const databasePath = baseDb('');
   const prep = openDatabase(databasePath);
@@ -303,7 +310,7 @@ test('only admin can dismiss an unknown number, and the stats poll does not brin
     calls.close();
     const newer = [
       'Тип;Статус;Время;Откуда;Куда;Кто ответил;ID заказа звонка;Запись существует',
-      'Входящий;Не отвечен;06.12.2026 12:00:00;79005550001;74232025881;;ord-new;0',
+      `Входящий;Не отвечен;${moscowStamp(Date.now() + 24 * 3600 * 1000)};79005550001;74232025881;;ord-new;0`,
     ].join('\n');
     assert.equal(app.sipuni.importCsv(newer).imported, 1);
     const again = await request(app.port, 'GET', '/api/sipuni', {cookie: admin, headers: browser});
