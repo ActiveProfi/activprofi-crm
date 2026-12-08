@@ -73,3 +73,8 @@
 
 .back-bar{margin:0 0 14px}.back-btn{font-weight:600;border-color:var(--accent,#00858e);color:var(--accent,#00858e);background:#fff;min-height:40px;padding:8px 16px}.back-btn:hover{background:#e8f6f7}
 .outcome-box{margin:14px 0;padding:12px 14px;border:1px solid var(--line,#e5ebef);border-left:4px solid var(--accent,#00858e);border-radius:8px;background:#fff}.outcome-box.review{border-left-color:#d48806;background:#fffbe6}.outcome-box.past{border-left-color:#9aa9b3}.outcome-box p{margin:4px 0 8px}.batch-wrap{display:flex;flex-direction:column;gap:6px}.lead-filter{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;padding:12px}.lead-filter .field{min-width:150px;margin:0}
+/* Дорожная карта: строки задач занимают всю ширину сетки (раньше вторая задача вставала справа от первой и уходила за край). */
+.road-axis>.road-row{grid-column:1/-1}
+.road-axis>.empty{grid-column:1/-1}
+.road-row.road-group{background:#f3f7fa;padding-top:10px;padding-bottom:10px;color:#35586d}
+.road-nodates{display:inline-flex;align-items:center;height:25px;padding:0 9px;border:1px dashed #9fb3bf;border-radius:4px;color:#5b7280;font-size:11px}

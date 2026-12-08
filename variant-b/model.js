@@ -100,25 +100,24 @@ const teamRoleHint='Нет сотрудников с нужной ролью —
 const teamFallbackHint=teamRoleHint+'. Сейчас можно выбрать админа или начальника разработки.';
 const activeUser=user=>user&&user.active!==false;
 function userLabel(user){return (user?.name||'Не назначен')+' · '+(roles[user?.role]||'роль не указана')}
-function projectLeaderChoices(users){return (users||[]).filter(user=>activeUser(user)&&leaderRoles.includes(user.role))}
-function projectManagerChoices(users){return (users||[]).filter(user=>activeUser(user)&&managerRoles.includes(user.role))}
+// Руководителем проекта и проджект-менеджером можно назначить любого активного сотрудника (роль показана рядом с именем).
+// keepIds — уже сохранённые значения: их оставляем в списке, даже если сотрудник отключён.
+function projectPeopleChoices(users,keepIds=[]){const keep=new Set((keepIds||[]).filter(Boolean));return (users||[]).filter(user=>user&&(activeUser(user)||keep.has(user.id))).slice().sort((a,b)=>String(a.name||'').localeCompare(String(b.name||''),'ru'))}
+function projectLeaderChoices(users,keepIds){return projectPeopleChoices(users,keepIds)}
+function projectManagerChoices(users,keepIds){return projectPeopleChoices(users,keepIds)}
 function projectMemberChoices(users){return (users||[]).filter(user=>user&&user.role!=='admin')}
-function projectTeamHint(people,kind){const list=people||[];if(kind==='members')return list.length?'':teamRoleHint;if(!list.length)return teamRoleHint;if(kind==='leader'&&!list.some(user=>user.role==='pm'||user.role==='leader'))return teamFallbackHint;if(kind==='pm'&&!list.some(user=>user.role==='pm'))return teamFallbackHint;return ''}
+function projectTeamHint(people,kind){const list=people||[];if(kind==='members')return list.length?'':teamRoleHint;if(!list.length)return teamRoleHint;return ''}
 function normalizeProjectTeam(users,actor,project,previous){
  const list=users||[];
  const explicitLeader=String(project?.leaderId||'').trim();
  const leaderId=explicitLeader||previous?.leaderId||actor?.id||'';
  const leader=list.find(user=>user&&user.id===leaderId);
  if(!leader)throw Error('Руководитель проекта не найден');
- const leaderChanged=!previous||leaderId!==previous.leaderId;
- if(leaderChanged&&leaderId!==actor?.id&&!leaderRoles.includes(leader.role))throw Error('Руководителем может быть админ, руководитель проекта или начальник разработки');
  const explicitPm=String(project?.pmId||'').trim();
  let pmId='';
  if(explicitPm){
   const pm=list.find(user=>user&&user.id===explicitPm);
   if(!pm)throw Error('Проджект-менеджер не найден');
-  const pmChanged=!previous||explicitPm!==(previous.pmId||'');
-  if(pmChanged&&!managerRoles.includes(pm.role))throw Error('Проджект-менеджером может быть проджект-менеджер, админ или начальник разработки');
   pmId=explicitPm;
  }
  const members=[];

@@ -7,11 +7,11 @@ test('Deadline risk boundaries and task completion',()=>{const risk=M.risk([{sta
 test('Persistence roundtrip preserves project tasks and new data collections',()=>{const s=fixture();s.messages.push({id:'msg',projectId:'1',taskId:'discuss-anna',text:'Обсудим сроки',from:'lead',to:'anna'});s.projects[0].board.notes.push({id:'n',x:1,y:2,text:'Этап'});const r=JSON.parse(JSON.stringify(s));assert.equal(r.messages[0].projectId,r.tasks.find(t=>t.id==='discuss-anna').projectId);assert.equal(r.projects[0].board.notes.at(-1).text,'Этап');assert.equal(r.materials.length,6);});
 test('Project leader and manager choices, empty hints, and saved team',()=>{
  const admins=[{id:'a1',name:'Тестовый вход',role:'admin',active:true},{id:'a2',name:'Второй админ',role:'admin',active:true}];
- assert.deepEqual(M.projectLeaderChoices(admins).map(user=>user.id),['a1','a2']);
- assert.deepEqual(M.projectManagerChoices(admins).map(user=>user.id),['a1','a2']);
+ assert.deepEqual(M.projectLeaderChoices(admins).map(user=>user.id),['a2','a1']);
+ assert.deepEqual(M.projectManagerChoices(admins).map(user=>user.id),['a2','a1']);
  assert.equal(M.projectMemberChoices(admins).length,0);
  assert.equal(M.projectTeamHint([],'leader'),M.teamRoleHint);
- assert.equal(M.projectTeamHint(M.projectLeaderChoices(admins),'leader'),M.teamRoleHint+'. Сейчас можно выбрать админа или начальника разработки.');
+ assert.equal(M.projectTeamHint(M.projectLeaderChoices(admins),'leader'),'');
  assert.equal(M.projectTeamHint(M.projectMemberChoices(admins),'members'),M.teamRoleHint);
  assert.equal(M.userLabel(admins[0]),'Тестовый вход · Админ');
  const kept=M.normalizeProjectTeam(admins,admins[0],{leaderId:'',pmId:'',members:[]},null);
@@ -19,8 +19,9 @@ test('Project leader and manager choices, empty hints, and saved team',()=>{
  assert.equal(kept.pmId,'');
  assert.deepEqual(kept.members,['a1']);
  const staff=[...admins,{id:'l',name:'Мария',role:'leader'},{id:'h',name:'Павел',role:'dev_head'},{id:'p',name:'Дмитрий',role:'pm'},{id:'d',name:'Анна',role:'developer'},{id:'s',name:'Елена',role:'sales'},{id:'old',name:'Архив',role:'leader',active:false}];
- assert.deepEqual(M.projectLeaderChoices(staff).map(user=>user.id),['a1','a2','l','h','p']);
- assert.deepEqual(M.projectManagerChoices(staff).map(user=>user.id),['a1','a2','h','p']);
+ assert.deepEqual(M.projectLeaderChoices(staff).map(user=>user.id),['d','a2','p','s','l','h','a1']);
+ assert.deepEqual(M.projectLeaderChoices(staff,['old']).map(user=>user.id),['d','old','a2','p','s','l','h','a1']);
+ assert.deepEqual(M.projectManagerChoices(staff).map(user=>user.id),['d','a2','p','s','l','h','a1']);
  assert.ok(M.projectMemberChoices(staff).some(user=>user.id==='d'));
  assert.equal(M.projectMemberChoices(staff).some(user=>user.role==='admin'),false);
  assert.equal(M.userLabel(staff.find(user=>user.id==='h')),'Павел · Руководитель разработки');
@@ -32,8 +33,8 @@ test('Project leader and manager choices, empty hints, and saved team',()=>{
  assert.deepEqual(saved.members,['d','s','h','p']);
  const adminPm=M.normalizeProjectTeam(staff,admins[0],{leaderId:'a1',pmId:'a2',members:[]},null);
  assert.deepEqual(adminPm,{leaderId:'a1',pmId:'a2',members:['a1','a2']});
- assert.throws(()=>M.normalizeProjectTeam(staff,admins[0],{leaderId:'d',pmId:'',members:[]},null),/Руководителем может быть/);
- assert.throws(()=>M.normalizeProjectTeam(staff,admins[0],{leaderId:'l',pmId:'s',members:[]},null),/Проджект-менеджером может быть/);
+ assert.equal(M.normalizeProjectTeam(staff,admins[0],{leaderId:'d',pmId:'',members:[]},null).leaderId,'d');
+ assert.equal(M.normalizeProjectTeam(staff,admins[0],{leaderId:'l',pmId:'s',members:[]},null).pmId,'s');
  assert.throws(()=>M.normalizeProjectTeam(staff,admins[0],{leaderId:'ghost',pmId:'',members:[]},null),/не найден/);
  assert.throws(()=>M.normalizeProjectTeam(staff,admins[0],{leaderId:'l',pmId:'',members:['nobody']},null),/Участник проекта не найден/);
  const edited=M.normalizeProjectTeam(staff,admins[0],{leaderId:'',pmId:'',members:['d']},{leaderId:'l',pmId:'p',members:['l','p','d']});
