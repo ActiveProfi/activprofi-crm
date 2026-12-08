@@ -23,6 +23,7 @@ const KP_STYLE = `<style id="kp-simple-style">
 .kp-agent{border:1px solid #b9dde0;border-radius:8px;padding:10px 14px;margin:0 0 12px;background:#f2fafa}
 .kp-agent .actions{margin:6px 0}
 .kp-agent-status{font-size:13px;color:#31576a;margin:4px 0}
+.kp-page-box{background:#f2fbfa;border:1px solid #bfe3e0;border-radius:10px;padding:12px 14px;margin:10px 0}.kp-page-box h3{margin:0 0 6px;font-size:15px}.kp-page-box input{width:100%}
 .kp-agent-note{white-space:pre-wrap;font-size:13px;line-height:1.45;color:#163244;background:#fff;border:1px solid #dce6eb;border-radius:8px;padding:10px 12px;margin:8px 0 0;max-height:320px;overflow:auto}
 .kp-agent-extra td{background:#fbfdf6}
 .kp-sec{margin:0 0 14px;padding:12px 14px;border:1px solid #dce6eb;border-radius:8px;background:#fff}
@@ -69,7 +70,7 @@ function kpVariantTotal(variant) {
 function kpSection(client) {
   if (!client || !M.canClient(state, u(), client)) return '';
   const versions = client.proposals || [];
-  const rows = versions.map(item => `<p><b>v${item.version}</b> · ${esc((item.createdAt || '').slice(0, 10))} · ${esc(item.choice || '')} <a href="/api/kp/files/${esc(item.fileId)}" target="_blank" rel="noopener">PDF</a></p>`).join('');
+  const rows = versions.map(item => `<p><b>v${item.version}</b> · ${esc((item.createdAt || '').slice(0, 10))} · ${esc(item.choice || '')} <a href="/api/kp/files/${esc(item.fileId)}" target="_blank" rel="noopener">PDF</a>${item.htmlFileId ? ` · <a href="/api/kp/files/${esc(item.htmlFileId)}" target="_blank" rel="noopener">Страница КП</a>` : ''}</p>`).join('');
   const link = String(client.kpLink || '').trim();
   const linkHtml = link ? `<p>Интерактивное КП: ${/^https?:\/\//i.test(link) ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(link)}</a>` : esc(link)}</p>` : '<p>Ссылка на интерактивное КП не указана. Её можно добавить при сборке.</p>';
   return `<section class="kp-card"><h3>КП</h3>${rows || '<p>Версий пока нет. Соберите первую.</p>'}${linkHtml}<div class="actions">${action('Собрать КП', 'kp-build', client.id, true)}${versions.length ? action('Отправить КП', 'kp-send', client.id) : ''}</div></section>`;
@@ -189,18 +190,22 @@ async function kpBuild(id) {
   const inputsHtml = agentOn ? `<section class="kp-sec"><h3>2. Комментарий менеджера</h3><textarea id="kp-in-comment" maxlength="3000" disabled placeholder="Что вы узнали о клиенте и его аудитории, на что сделать акцент в КП. Можно назвать цену: «договорились на 70 000»."></textarea><p class="hint" id="kp-in-comment-hint"></p></section>
     <section class="kp-sec"><h3>3. Расшифровка видеовстречи с клиентом и саммари</h3><textarea id="kp-in-meeting" disabled placeholder="Вставьте текст расшифровки и саммари встречи с клиентом"></textarea><p class="hint" id="kp-in-meeting-hint"></p></section>
     ${fileSection('presale', 4, 'Файл от пресейла')}${fileSection('tz', 5, 'Файл с ТЗ от разработчика')}
-    <section class="kp-agent"><div class="actions"><button type="button" class="btn primary" id="kp-agent-btn">Собрать КП агентом</button></div><p class="hint">ИИ-агент «КП-мастер» (YandexGPT) построит варианты вокруг выбранных продуктов. Файлы и расшифровка не обязательны: хватит выбора и комментария. Ничего не сохраняется как версия КП и не отправляется клиенту: проверьте, поправьте и нажмите «Сохранить версию» сами.</p><p class="kp-agent-status" id="kp-agent-status" hidden></p><div class="kp-agent-note" id="kp-agent-note" hidden></div></section>` : '';
+    <section class="kp-agent"><div class="actions"><button type="button" class="btn primary" id="kp-agent-btn">Собрать КП агентом</button></div><p class="hint">ИИ-агент «КП-мастер» (YandexGPT) построит варианты вокруг выбранных продуктов. Файлы и расшифровка не обязательны: хватит выбора и комментария. Ничего не сохраняется как версия КП и не отправляется клиенту: проверьте, поправьте и нажмите «Сохранить версию» сами.</p><p class="kp-agent-status" id="kp-agent-status" hidden></p>
+    <div class="kp-page-box" id="kp-page-box" hidden><h3>Страница КП для клиента</h3><p class="hint">Интерактивное КП в стиле студии: обложка, задачи, варианты, калькулятор выгоды, этапы, сравнение, условия. Цены берутся из формы выше.</p><label class="field">Ссылка на демо<input type="url" id="kp-demo" placeholder="https://… (пусто — раздел демо не показывается)"></label><p class="hint" id="kp-demo-hint"></p><div class="actions"><button type="button" class="btn primary" id="kp-open-page">Открыть КП</button><button type="button" class="btn" id="kp-pdf-page">Скачать PDF</button></div><p class="hint" id="kp-page-status"></p></div>
+    <div class="kp-agent-note" id="kp-agent-note" hidden></div></section>` : '';
   const regenHtml = agentOn ? `<section class="kp-sec kp-regen kp-agent" id="kp-regen" hidden><h3>Правки к черновику</h3><textarea id="kp-edits" maxlength="2000" placeholder="Например: поменяй цену на 70 000; сделай стиль официальнее; убери ассистента"></textarea><div class="actions"><button type="button" class="btn" id="kp-regen-btn">Перегенерировать</button></div><p class="kp-agent-status" id="kp-regen-status" hidden></p></section>` : '';
   modal('Собрать КП', `${KP_STYLE}<div id="kp-editor" data-client-id="${esc(client.id)}"><section class="kp-sec"><h3>1. Что делаем</h3><p class="hint">Отметьте один или несколько основных продуктов. В поле цены стоит ориентир «от» — оставьте его или укажите свою сумму. Итого — сумма цен менеджера. Доп. опции и другие позиции прайса — в свёрнутом списке ниже.</p>${kpVariantBlock(0)}</section>${inputsHtml}<details class="kp-extra"><summary>Текст КП, срок, варианты и предпросмотр</summary><div class="kp-extra-body">${extras}</div></details>${regenHtml}</div>`, 'Сохранить версию', async () => {
     const documentKp = kpReadForm();
     if (!documentKp.variants.length) throw Error('Выберите хотя бы одну услугу и укажите цену');
+    const editor = document.querySelector('#kp-editor');
+    const pageBody = editor?._kpPage ? {page: editor._kpPage, demo: editor.querySelector('#kp-demo')?.value.trim() || ''} : {};
     let data;
-    try { data = await kpApi('/api/kp/documents', {clientId: client.id, document: documentKp}); }
+    try { data = await kpApi('/api/kp/documents', {clientId: client.id, document: documentKp, ...pageBody}); }
     catch (error) {
       if (!/изменит сумму сделки/.test(error.message) || !window.confirm(error.message)) throw error;
-      data = await kpApi('/api/kp/documents', {clientId: client.id, document: documentKp, confirmAmount: true});
+      data = await kpApi('/api/kp/documents', {clientId: client.id, document: documentKp, ...pageBody, confirmAmount: true});
     }
-    toast('Сохранена версия КП v' + ((data.state?.clients || []).find(item => item.id === client.id)?.proposals || []).at(-1)?.version);
+    toast('Сохранена версия КП v' + ((data.state?.clients || []).find(item => item.id === client.id)?.proposals || []).at(-1)?.version + (pageBody.page ? ': страница КП и PDF' : ''));
     return 'saved';
   });
   const root = document.querySelector('#kp-editor');
@@ -231,6 +236,8 @@ async function kpBuild(id) {
     root.querySelector('#kp-regen-btn').addEventListener('click', event => { event.preventDefault(); kpRunAgent(client, root, true); });
     for (const input of root.querySelectorAll('#kp-in-comment,#kp-in-meeting')) input.addEventListener('change', () => kpSaveInputs(client, root, true));
     for (const input of root.querySelectorAll('.kp-file-input')) input.addEventListener('change', () => kpUploadFile(client, root, input));
+    root.querySelector('#kp-open-page').addEventListener('click', event => { event.preventDefault(); kpOpenPage(client, root); });
+    root.querySelector('#kp-pdf-page').addEventListener('click', event => { event.preventDefault(); kpDownloadPdf(client, root); });
     kpLoadInputs(client, root);
   }
   kpRefreshTotals();
@@ -341,7 +348,7 @@ async function kpRunAgent(client, root, regen) {
   const buttons = [...root.querySelectorAll('#kp-agent-btn,#kp-regen-btn')];
   buttons.forEach(item => { item.disabled = true; });
   status.hidden = false;
-  status.textContent = 'Агент готовит черновик. Обычно это 10–60 секунд…';
+  status.textContent = 'Агент готовит черновик и страницу КП. Обычно это 30–120 секунд…';
   try {
     if (!kpCatalogue.length) await loadKp();
     await kpSaveInputs(client, root, false);
@@ -350,6 +357,7 @@ async function kpRunAgent(client, root, regen) {
       const value = name => root.querySelector('[name=' + name + ']')?.value.trim() || '';
       body.edits = edits;
       body.previous = {...root._kpDraft, task: value('task'), solution: value('solution'), stages: value('stages'), timeline: value('timeline'), choice: value('choice') || root._kpDraft.choice};
+      if (root._kpPage) body.previousPage = root._kpPage;
     }
     const started = await kpAgentRequest('/api/kp/agent', body);
     let data = started;
@@ -359,11 +367,12 @@ async function kpRunAgent(client, root, regen) {
       await new Promise(resolve => setTimeout(resolve, 2500));
       if (!document.body.contains(root)) return;
       data = await kpAgentRequest('/api/kp/agent/' + encodeURIComponent(started.jobId));
-      if (data.status === 'running') status.textContent = 'Агент готовит черновик… ' + (data.seconds || 0) + ' с';
+      if (data.status === 'running') status.textContent = 'Агент готовит черновик и страницу КП… ' + (data.seconds || 0) + ' с';
     }
     if (data.status === 'error') throw Error(data.error || 'Агент не смог подготовить черновик');
     kpApplyAgent(root, data.result);
     root._kpDraft = data.result.draft;
+    kpShowPage(root, data.result, regen);
     const count = (data.result.form?.variants || []).length;
     status.textContent = (regen ? 'Черновик обновлён по правкам' : 'Черновик готов') + (count ? ': вариантов — ' + count : '') + '. Он ещё не сохранён — проверьте цены и текст, затем нажмите «Сохранить версию».';
     const agentStatus = root.querySelector('#kp-agent-status');
@@ -378,6 +387,69 @@ async function kpRunAgent(client, root, regen) {
     toast(error.message);
   } finally {
     buttons.forEach(item => { item.disabled = false; });
+  }
+}
+
+function kpShowPage(root, result, regen) {
+  const box = root.querySelector('#kp-page-box');
+  if (!box) return;
+  root._kpPage = result.page || null;
+  box.hidden = !root._kpPage;
+  const demo = root.querySelector('#kp-demo');
+  const hint = root.querySelector('#kp-demo-hint');
+  if (!regen || !demo.value.trim()) demo.value = result.demo?.url || '';
+  hint.textContent = result.demo ? 'Предложено демо: ' + result.demo.title + ' (' + result.demo.reason + '). Можно заменить или очистить.' : 'Подходящего демо студии не нашлось. Вставьте ссылку вручную или оставьте пустым — раздел демо не покажется.';
+  root.querySelector('#kp-page-status').textContent = '';
+}
+
+function kpPageBody(client, root) {
+  const documentKp = kpReadForm();
+  if (!documentKp.variants.length) throw Error('Выберите хотя бы одну услугу и укажите цену');
+  if (!root._kpPage) throw Error('Сначала соберите КП агентом');
+  return {clientId: client.id, document: documentKp, page: root._kpPage, demo: root.querySelector('#kp-demo')?.value.trim() || ''};
+}
+
+async function kpOpenPage(client, root) {
+  const status = root.querySelector('#kp-page-status');
+  const win = window.open('', '_blank');
+  try {
+    status.textContent = 'Собираю страницу…';
+    const data = await kpApi('/api/kp/page/html', kpPageBody(client, root));
+    const url = URL.createObjectURL(new Blob([data.html], {type: 'text/html'}));
+    if (win) win.location.href = url; else window.open(url, '_blank');
+    status.textContent = 'Страница открыта в новой вкладке. Это черновик: версия сохранится кнопкой «Сохранить версию».';
+    setTimeout(() => URL.revokeObjectURL(url), 120000);
+  } catch (error) {
+    if (win) win.close();
+    status.textContent = error.message;
+    toast(error.message);
+  }
+}
+
+async function kpDownloadPdf(client, root) {
+  const status = root.querySelector('#kp-page-status');
+  const button = root.querySelector('#kp-pdf-page');
+  if (button.disabled) return;
+  button.disabled = true;
+  status.textContent = 'Готовлю PDF… обычно 5–20 секунд';
+  try {
+    const response = await fetch('/api/kp/page/pdf', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Requested-With': 'ActivProfi'}, body: JSON.stringify(kpPageBody(client, root))});
+    if (!response.ok) { const data = await response.json().catch(() => ({})); throw Error(data.error || 'PDF не получился'); }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'КП-черновик-' + (client.company || client.name || 'клиент').replace(/[^\p{L}\d]+/gu, '-').slice(0, 40) + '.pdf';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    status.textContent = response.headers.get('X-KP-PDF-Engine') === 'text' ? 'PDF скачан в упрощённом виде: на сервере нет браузера для печати страницы.' : 'PDF скачан.';
+  } catch (error) {
+    status.textContent = error.message;
+    toast(error.message);
+  } finally {
+    button.disabled = false;
   }
 }
 

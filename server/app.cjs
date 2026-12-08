@@ -651,7 +651,22 @@ async function route(req, res, db, cfg) {
   }
   if (pathname === '/api/kp/documents' && method === 'POST') {
     const session = requireUser(db, req);
-    return send(res, 200, kp.saveDocument(db, session.user, await readJson(req, 128 * 1024)));
+    const body = await readJson(req, 512 * 1024);
+    if (body.page) {
+      const prepared = await kp.pagePdf(db, session.user, body);
+      return send(res, 200, {...kp.saveDocument(db, session.user, body, prepared), pdfEngine: prepared.pdf.engine});
+    }
+    return send(res, 200, kp.saveDocument(db, session.user, body));
+  }
+  if (pathname === '/api/kp/page/html' && method === 'POST') {
+    const session = requireUser(db, req);
+    return send(res, 200, kp.pageHtml(db, session.user, await readJson(req, 512 * 1024)));
+  }
+  if (pathname === '/api/kp/page/pdf' && method === 'POST') {
+    const session = requireUser(db, req);
+    const made = await kp.pagePdf(db, session.user, await readJson(req, 512 * 1024));
+    res.writeHead(200, {'Content-Type': 'application/pdf', 'Content-Length': made.pdf.bytes.length, 'Content-Disposition': 'attachment; filename="KP-draft.pdf"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'X-KP-PDF-Engine': made.pdf.engine});
+    return res.end(made.pdf.bytes);
   }
   if (pathname === '/api/kp/send' && method === 'POST') {
     const session = requireUser(db, req);
@@ -675,7 +690,7 @@ async function route(req, res, db, cfg) {
   }
   if (pathname === '/api/kp/agent' && method === 'POST') {
     const session = requireUser(db, req);
-    const body = await readJson(req, 64 * 1024);
+    const body = await readJson(req, 256 * 1024);
     const job = kpAgent.startJob(db, session.user, body, cfg);
     return send(res, 202, {jobId: job.id, status: 'running'});
   }
@@ -688,7 +703,8 @@ async function route(req, res, db, cfg) {
   if (kpFile && method === 'GET') {
     const session = requireUser(db, req);
     const file = kp.fileFor(db, session.user, decodeURIComponent(kpFile[1]));
-    res.writeHead(200, {'Content-Type': 'application/pdf', 'Content-Length': file.bytes.length, 'Content-Disposition': 'inline; filename="' + file.name + '"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'});
+    const isHtml = file.mime === 'text/html';
+    res.writeHead(200, {'Content-Type': isHtml ? 'text/html; charset=utf-8' : 'application/pdf', 'Content-Length': file.bytes.length, 'Content-Disposition': 'inline; filename="' + file.name + '"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', ...(isHtml ? {'Content-Security-Policy': "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals; default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"} : {})});
     return res.end(file.bytes);
   }
 
@@ -720,7 +736,8 @@ async function route(req, res, db, cfg) {
   if (pitchFile && method === 'GET') {
     const session = requireUser(db, req);
     const file = pitch.fileFor(db, session.user, decodeURIComponent(pitchFile[1]));
-    res.writeHead(200, {'Content-Type': 'application/pdf', 'Content-Length': file.bytes.length, 'Content-Disposition': 'inline; filename="' + file.name + '"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'});
+    const isHtml = file.mime === 'text/html';
+    res.writeHead(200, {'Content-Type': isHtml ? 'text/html; charset=utf-8' : 'application/pdf', 'Content-Length': file.bytes.length, 'Content-Disposition': 'inline; filename="' + file.name + '"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', ...(isHtml ? {'Content-Security-Policy': "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals; default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"} : {})});
     return res.end(file.bytes);
   }
   if (pathname === '/api/payments/invoice' && method === 'POST') {

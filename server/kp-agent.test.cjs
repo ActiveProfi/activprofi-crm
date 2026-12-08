@@ -69,9 +69,27 @@ function modelAnswer(overrides = {}) {
   };
 }
 
-function mockFetch(answers, calls) {
+const PAGE_ANSWER = {
+  title: 'Запись и напоминания без ручной переписки', sub: 'Автоматизация для контент-студии', weeks: 'от 2',
+  pains: [{now: 'Заявки теряются в чатах', after: 'Каждая заявка в одном списке'}, {now: 'Клиенты забывают о встрече', after: 'Напоминание приходит само'}, {now: 'Расписание в голове администратора', after: 'Свободное время видно сразу'}, {now: 'Оплаты сверяются вручную', after: 'Оплата видна в карточке'}],
+  variants: [{benefit: 'Запись без переписки', composition: 'Бот записи и напоминания', head: 'Через 2 недели клиенты записываются сами', scope: 'Один мессенджер', duration: 'от 2 недель', recommended: true}],
+  compare: [{label: 'Запись', cells: ['Бот в Telegram']}],
+  monthly: 'Хостинг по тарифу', separate: 'Перенос истории', demoSteps: [], next: [{title: 'Созвон 20 минут', text: 'Обсудим запись'}],
+  calc: {caption: 'В примере — типичная студия.', groups: [{title: 'Ручная работа сейчас', fields: [{key: 'q1', label: 'Записей в неделю', min: 0, max: 300, step: 5, value: 60}, {key: 'm1', label: 'Минут на запись', min: 0, max: 30, step: 1, value: 7}, {key: 'r', label: 'Ставка часа, ₽', min: 150, max: 1500, step: 50, value: 400}]}], hours: [{qty: 'q1', minutes: 'm1', perWeek: true}], rate: 'r', losses: [], variants: [{auto: 0.5, recover: [], run: 0}]},
+};
+const STAGES_ANSWER = {stages: [{title: 'Запись без переписки', share: 60, when: 'неделя 1', saves: 'Часы администратора', problem: 'Потерянные заявки', does: 'Бот записи в Telegram', accepts: 'Тестовая запись проходит'}, {title: 'Напоминания', share: 40, when: 'неделя 2', saves: 'Пропуски', problem: 'Неявки', does: 'Напоминания за сутки', accepts: 'Напоминание пришло'}]};
+
+function mockFetch(answers, calls, pageCalls = []) {
   return async (url, init) => {
-    calls.push({url, init, body: JSON.parse(init.body)});
+    const parsedBody = JSON.parse(init.body);
+    const system = parsedBody.messages?.[0]?.text || '';
+    if (system.includes('РЕЖИМ «СТРАНИЦА КП»') || system.includes('пишешь раздел «Варианты и этапы»') || system.includes('РЕЖИМ «КАЛЬКУЛЯТОР ВЫГОДЫ»')) {
+      pageCalls.push({url, init, body: parsedBody});
+      const page = mockFetch.page ?? PAGE_ANSWER;
+      const answer = system.includes('РЕЖИМ «КАЛЬКУЛЯТОР ВЫГОДЫ»') ? page.calc : system.includes('РЕЖИМ «СТРАНИЦА КП»') ? page : STAGES_ANSWER;
+      return {ok: true, status: 200, text: async () => JSON.stringify({result: {alternatives: [{message: {role: 'assistant', text: JSON.stringify(answer)}, status: 'ALTERNATIVE_STATUS_FINAL'}], usage: {inputTextTokens: '9000', completionTokens: '1500'}, modelVersion: 'test'}})};
+    }
+    calls.push({url, init, body: parsedBody});
     const next = answers.shift();
     if (next instanceof Error) throw next;
     if (next && next.status) return {ok: false, status: next.status, text: async () => next.text || ''};
@@ -212,7 +230,7 @@ test('эндпоинт агента: права, мок YandexGPT, данные 
     assert.equal(call.url, 'https://llm.api.cloud.yandex.net/foundationModels/v1/completion');
     assert.equal(call.init.headers.Authorization, 'Api-Key test-key-not-real');
     assert.equal(call.body.modelUri, 'gpt://folder-test/yandexgpt/latest');
-    assert.equal(call.body.jsonObject, true);
+    assert.ok(call.body.jsonSchema && call.body.jsonSchema.schema, 'черновик просим по JSON-схеме');
     assert.match(call.body.messages[0].text, /КП-мастер/);
     const userText = call.body.messages[1].text;
     assert.match(userText, /Клиенту нужен ассистент в Telegram/);
@@ -237,8 +255,8 @@ test('эндпоинт агента: права, мок YandexGPT, данные 
     assert.match(badDone.json.error, /отклонил ключ/);
     assert.equal(calls.length, 2);
 
-    // 500 у основной модели -> запасная yandexgpt-lite
-    answers.push({status: 500}, modelAnswer({variants: [{name: 'Бот', lines: [{code: 'P01'}]}]}));
+    // 500 у основной модели дважды (повтор) -> запасная yandexgpt-lite
+    answers.push({status: 500}, {status: 500}, modelAnswer({variants: [{name: 'Бот', lines: [{code: 'P01'}]}]}));
     const retry = await request(app.port, 'POST', '/api/kp/agent', {cookie: admin, body: {clientId: '1'}});
     const retryDone = await waitJob(app.port, admin, retry.json.jobId);
     assert.equal(retryDone.json.status, 'done', JSON.stringify(retryDone.json));
@@ -246,7 +264,7 @@ test('эндпоинт агента: права, мок YandexGPT, данные 
     assert.equal(calls.at(-1).body.modelUri, 'gpt://folder-test/yandexgpt-lite/latest');
 
     // Не JSON от обеих моделей
-    answers.push('просто текст', 'опять текст');
+    answers.push('просто текст', 'опять текст', 'и снова текст');
     const junk = await request(app.port, 'POST', '/api/kp/agent', {cookie: admin, body: {clientId: '1'}});
     const junkDone = await waitJob(app.port, admin, junk.json.jobId);
     assert.equal(junkDone.json.status, 'error');
@@ -509,4 +527,131 @@ test('файлы пресейла и ТЗ: в проект сделки или �
 
 test('числа менеджера: 70 000, 90к, 12,5 тыс', () => {
   assert.deepEqual([...agent.numbersIn('цена 70 000 или 90к; 12,5 тыс; 40 клиентов')].sort((a, b) => a - b), [40, 12500, 70000, 90000]);
+});
+
+// ---------- v3: страница КП (содержание агента + вёрстка CRM) ----------
+const kpPage = require('./kp-page.cjs');
+
+function pageDocument(result) {
+  return {...result.form, variants: result.form.variants.map(v => ({name: v.name, duration: v.duration, discount: v.discount, fromPrice: true,
+    lines: [...Object.entries(v.prices).map(([id, p]) => ({serviceId: id, name: id, qty: 1, price: p})), ...v.extraLines.map(l => ({serviceId: l.serviceId, name: l.name, qty: l.qty || 1, price: l.price / (l.qty || 1)}))]}))};
+}
+
+test('страница КП: проверка разделов, калькулятор, цены этапов из суммы варианта', () => {
+  const warnings = [];
+  const raw = {...PAGE_ANSWER,
+    pains: [...PAGE_ANSWER.pains, {now: 'Сейчас: звонит +7 (999) 123-45-67 вручную', after: 'После: бот'}, {now: 'лишняя', after: 'лишняя'}],
+    variants: [{...PAGE_ANSWER.variants[0], recommended: false, stages: STAGES_ANSWER.stages}, {benefit: 'Второй', composition: 'CRM', head: 'Шапка', scope: '', duration: 'от 3 недель', recommended: false, stages: [{title: 'Один', share: 100, when: '', saves: '', problem: '', does: '<b>CRM</b>', accepts: ''}]}],
+    calc: {...PAGE_ANSWER.calc, variants: [{auto: 5, recover: [], run: 265000}]}};
+  const page = kpPage.cleanPage(raw, 2, warnings);
+  assert.equal(page.pains.length, 4, 'задач не больше четырёх');
+  assert.equal(page.variants.length, 2);
+  assert.equal(page.variants.filter(v => v.recommended).length, 1, 'ровно один рекомендуемый');
+  assert.ok(page.calc.variants.length === 2, 'параметры калькулятора на каждый вариант');
+  assert.ok(page.calc.variants[0].auto <= 0.9 && page.calc.variants[0].run === 0, 'доля и ежемесячные расходы в пределах');
+  assert.doesNotMatch(JSON.stringify(page), /<b>/);
+  // Неверный калькулятор → калькулятор по умолчанию с предупреждением
+  const w2 = [];
+  const fallback = kpPage.cleanCalc({groups: [{title: 'x', fields: [{key: 'q', label: 'q', min: 0, max: 10, step: 1, value: 5}]}], hours: [{qty: 'nope', minutes: 'q'}], rate: 'zz'}, 2, w2);
+  assert.ok(fallback.groups.length >= 1 && fallback.variants.length === 2);
+  assert.ok(w2.length, 'предупреждение о калькуляторе по умолчанию');
+  // Потери: поле «%» уходит в проценты, один ключ не дважды; неправдоподобные потери убираются
+  const w3 = [];
+  const lossCalc = kpPage.cleanCalc({...PAGE_ANSWER.calc, groups: [...PAGE_ANSWER.calc.groups, {title: 'Потери', fields: [{key: 'lost', label: 'Заявок теряется, %', min: 0, max: 50, step: 1, value: 20}, {key: 'ch', label: 'Средний чек, ₽', min: 0, max: 50000, step: 100, value: 10000}, {key: 'comp', label: 'Компаний в месяц', min: 0, max: 100, step: 1, value: 30}]}],
+    losses: [{label: 'выручка', factors: ['lost', 'comp', 'ch'], percents: ['lost']}, {label: 'ерунда', factors: ['comp', 'ch', 'q1'], percents: []}]}, 1, w3);
+  assert.deepEqual(lossCalc.losses.map(item => [item.factors, item.percents]), [[['comp', 'ch'], ['lost']]]);
+  assert.match(w3.join(' '), /неправдоподобно/);
+  // Строка потерь без объёма (только чек × %) — CRM добавляет «… в месяц» из ручной работы
+  const w4 = [];
+  const noVolume = kpPage.cleanCalc({...PAGE_ANSWER.calc, groups: [...PAGE_ANSWER.calc.groups, {title: 'Потери', fields: [{key: 'miss', label: 'Заявок теряется, %', min: 0, max: 50, step: 1, value: 20}, {key: 'ch', label: 'Средний чек, ₽', min: 0, max: 50000, step: 100, value: 5000}]}],
+    losses: [{label: 'потерянные заявки', factors: ['ch'], percents: ['miss']}]}, 1, w4);
+  assert.deepEqual(noVolume.losses[0].factors, ['vol', 'ch']);
+  assert.equal(noVolume.groups.at(-1).fields.at(-1).value, 258, '60 в неделю × 4,3');
+  assert.ok(kpPage.calcIssues({...PAGE_ANSWER.calc}, 1).length === 0, 'хороший калькулятор без замечаний');
+  // Цены этапов: сумма этапов равна цене варианта, шаг 500
+  const prices = kpPage.stagePrices(265000, [{share: 30}, {share: 70}]);
+  assert.deepEqual(prices, [79500, 185500]);
+  assert.equal(prices.reduce((a, b) => a + b, 0), 265000);
+  assert.deepEqual(kpPage.variantPrices({discount: 10, lines: [{qty: 1, price: 65000}, {qty: 1, price: 200000}]}), {subtotal: 265000, discount: 10, total: 238500});
+  // Демо: по нише и только https
+  assert.match(kpPage.suggestDemo('Учебный центр по охране труда', ['P01']).url, /demo-uchebny-centr\.html$/);
+  assert.equal(kpPage.cleanDemo('javascript:alert(1)'), '');
+  assert.equal(kpPage.cleanDemo('http://example.com'), '');
+});
+
+test('страница КП: рендер — все разделы, промокод, цены, без чужих телефонов, демо только если есть', () => {
+  const page = kpPage.cleanPage({...PAGE_ANSWER, variants: [{...PAGE_ANSWER.variants[0], stages: STAGES_ANSWER.stages}],
+    pains: [{now: 'Клиент звонит на +7 999 123-45-67', after: 'Запись в боте'}, ...PAGE_ANSWER.pains.slice(1)]}, 1);
+  const document = {variants: [{name: 'Бот', duration: 'от 2 недель', discount: 10, fromPrice: true, lines: [{serviceId: 'P01', name: 'P01', qty: 1, price: 65000}]}]};
+  const meta = {client: {name: 'Тест', company: 'Учебный центр'}, author: 'Ксения Симанихина', date: '08.12.2026', today: '2026-12-08', version: 'v1', demo: ''};
+  const html = kpPage.renderPage(page, document, meta);
+  for (const id of ['top', 'sum', 'calc', 'var', 'cmp']) assert.match(html, new RegExp('id="' + id + '"'), 'раздел ' + id);
+  assert.match(html, /AKTIV10/);
+  assert.match(html, /КОММЕРЧЕСКОЕ ПРЕДЛОЖЕНИЕ|Коммерческое предложение/i);
+  assert.match(html, /от 65 тыс/);
+  assert.match(html, /58,5 тыс|58 500/);
+  assert.match(html, /Ксения Симанихина/);
+  assert.match(html, /t\.me\/ActivProfiStudio_Bot/);
+  assert.doesNotMatch(html, /123-45-67/);
+  assert.doesNotMatch(html, /id="demo"/, 'без демо раздел скрыт');
+  assert.doesNotMatch(html, /<script[^>]*src=/, 'всё встроено, без внешних скриптов');
+  const withDemo = kpPage.renderPage(page, document, {...meta, demo: 'https://3282e845-f18b-4d28-8a84-9123ffc7c054.selstorage.ru/KP/demo-uchebny-centr.html'});
+  assert.match(withDemo, /id="demo"/);
+  assert.match(withDemo, /demo-uchebny-centr\.html/);
+  // После промокода (2027) скидки нет
+  const late = kpPage.renderPage(page, document, {...meta, today: '2027-01-02'});
+  assert.doesNotMatch(late, /58,5 тыс/);
+});
+
+test('агент v3: страница КП, «Быстрый старт», HTML и PDF без сохранения, версия КП с HTML и PDF', async () => {
+  const calls = []; const answers = [];
+  const app = await boot(answers, calls);
+  const before = process.env.KP_PDF_CHROME;
+  process.env.KP_PDF_CHROME = '/nonexistent/chrome';
+  try {
+    const elena = await login(app.port, 'elena', 'demo-pass-1');
+    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {clientId: '4', comment: 'Учебный центр, нужна запись через бота и CRM для заявок компаний.'}});
+    answers.push(modelAnswer({variants: [{name: 'Бот и CRM', promo: true, lines: [{code: 'P01'}, {code: 'P04'}]}]}));
+    const result = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01'}, {code: 'P04'}]})).result;
+    assert.equal(result.draft.variants.length, 2, 'CRM добавила второй вариант');
+    assert.match(result.draft.variants[1].name, /Быстрый старт/);
+    assert.deepEqual(result.draft.variants[1].lines.map(item => item.code), ['P01']);
+    assert.match(result.note, /Быстрый старт/);
+    assert.ok(result.page && result.page.pains.length && result.page.calc.groups.length, 'есть содержание страницы');
+    assert.equal(result.page.variants.length, 2);
+    const document = pageDocument(result);
+    const body = {clientId: '4', document, page: result.page, demo: ''};
+    const html = await request(app.port, 'POST', '/api/kp/page/html', {cookie: elena, body});
+    assert.equal(html.status, 200, JSON.stringify(html.json).slice(0, 300));
+    assert.match(html.json.html, /id="calc"/);
+    assert.match(html.json.html, /от 265 тыс/);
+    // PDF: через headless-браузер, если он есть на сервере, иначе запасной текстовый PDF — файл есть в любом случае
+    const pdf = await request(app.port, 'POST', '/api/kp/page/pdf', {cookie: elena, body});
+    assert.equal(pdf.status, 200);
+    assert.match(pdf.json.raw, /^%PDF/);
+    // Без содержания — понятная ошибка
+    const empty = await request(app.port, 'POST', '/api/kp/page/html', {cookie: elena, body: {clientId: '4', document}});
+    assert.equal(empty.status, 400);
+    // Сохранить версию: PDF + HTML в сделке
+    const saved = await request(app.port, 'POST', '/api/kp/documents', {cookie: elena, body});
+    assert.equal(saved.status, 200, JSON.stringify(saved.json).slice(0, 300));
+    assert.ok(['text', 'browser'].includes(saved.json.pdfEngine), 'PDF через браузер, если он установлен, иначе текстовый');
+    const state = await request(app.port, 'GET', '/api/clients', {cookie: elena});
+    const list = Array.isArray(state.json) ? state.json : (state.json.clients || state.json.items || []);
+    const client = list.find(item => item.id === '4');
+    const proposal = client && (client.proposals || []).at(-1);
+    assert.ok(proposal && proposal.htmlFileId, 'у версии есть HTML');
+    const htmlFile = await request(app.port, 'GET', '/api/kp/files/' + proposal.htmlFileId, {cookie: elena});
+    assert.equal(htmlFile.status, 200);
+    assert.match(htmlFile.json.raw, /версия v\d+/);
+    // Перегенерация передаёт прошлую страницу и правки
+    answers.push(modelAnswer({variants: [{name: 'Бот и CRM', promo: true, lines: [{code: 'P01'}, {code: 'P04'}]}]}));
+    const pageCallsBefore = calls.length;
+    const regen = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01'}, {code: 'P04'}], edits: 'Сделай стиль официальнее', previous: result.draft, previousPage: result.page})).result;
+    assert.ok(regen.page);
+    assert.ok(calls.length > pageCallsBefore);
+  } finally {
+    if (before === undefined) delete process.env.KP_PDF_CHROME; else process.env.KP_PDF_CHROME = before;
+    await app.close();
+  }
 });
