@@ -9,6 +9,7 @@ const {HttpError} = require('./errors.cjs');
 const {documentText, unzipEntry} = require('./kp-docs.cjs');
 const inputs = require('./kp-inputs.cjs');
 const pageAgent = require('./kp-agent-page.cjs');
+const kpDesign = require('./kp-design.cjs');
 const kpPage = require('./kp-page.cjs');
 
 const PRICE = JSON.parse(fs.readFileSync(path.join(__dirname, 'kp-agent-price.json'), 'utf8'));
@@ -405,6 +406,8 @@ function validateDraft(answer, options = {}) {
     for (const item of (Array.isArray(raw?.lines) ? raw.lines : []).slice(0, 30)) {
       const code = normalCode(item?.code ?? item?.serviceId ?? item);
       const price = PRICE_BY_CODE.get(code);
+      // Служебные строки модели («promo», «total», «итого») — не позиции, убираем молча.
+      if (!price && /^(promo|total|subtotal|discount|sum|итого|скидка|промокод)/i.test(String(item?.code ?? item?.name ?? '').trim())) continue;
       if (!price) { warnings.push('«' + name + '»: позиции «' + line(item?.code || item?.name, 40) + '» нет в прайсе — убрана.'); continue; }
       let qty = Math.round(Number(item?.qty) || 1);
       qty = price.option ? Math.min(20, Math.max(1, qty)) : 1;
@@ -541,12 +544,14 @@ function log(entry) {
 }
 
 function runParams(body) {
-  const edits = clip(body?.edits, LIMITS.edits);
+  const style = clip(body?.style, 600);
   const previous = cleanPrevious(body?.previous);
+  let edits = clip(body?.edits, LIMITS.edits);
+  if (!edits && previous && style) edits = 'Измени оформление, тон и призыв по пожеланиям по стилю: ' + style;
   if (body?.edits !== undefined && body?.edits !== null && String(body.edits).trim() && !previous) throw new HttpError(400, 'Сначала соберите черновик, потом можно перегенерировать его по правкам.');
   if (previous && !edits) throw new HttpError(400, 'Напишите в поле «Правки», что поменять.');
   const previousPage = edits && previous && body?.previousPage && typeof body.previousPage === 'object' ? body.previousPage : null;
-  return {edits, previous: edits && previous ? previous : null, previousPage, selected: cleanSelected(body?.selected)};
+  return {edits, style, previous: edits && previous ? previous : null, previousPage, selected: cleanSelected(body?.selected)};
 }
 
 async function run(db, user, body, cfg = {}, options = {}) {
@@ -568,8 +573,16 @@ async function run(db, user, body, cfg = {}, options = {}) {
       if (options.noPage) return {ok: true, model, ...result, sources: collected.sources, regenerated: Boolean(params.previous), ms: Date.now() - started};
       const built = await pageAgent.buildPage({call: pageCaller(settings, collected), collected, draft: result.draft, params, hide: hidesecrets, log});
       const codes = result.draft.variants.flatMap(variant => variant.lines.map(item => item.code));
-      const demo = kpPage.suggestDemo([collected.comment, collected.client.company, collected.client.name, collected.client.clientTask, collected.project?.title, built.page?.sub].join(' '), codes);
+      const demo = kpPage.suggestDemo([collected.comment, collected.client.company, collected.client.name, collected.client.clientTask, collected.project?.title, built.page?.cover?.sub, built.page?.brief?.niche].join(' '), built.page?.brief?.niche ? [] : codes);
       let note = result.note;
+      const P = built.page;
+      if (P && P.design) {
+        const fontLabel = (kpDesign.FONTS[P.design.fonts] || {}).label || P.design.fonts;
+        note += '\n\nОформление страницы: ' + [(kpDesign.STYLES[P.design.style] || {}).label || P.design.style, 'раскладка «' + P.design.layout + '»', fontLabel, 'цвета ' + P.design.palette.primary + ' / ' + P.design.palette.accent].join(', ') + '.' +
+          (P.brief?.niche ? '\nАудитория: ' + P.brief.niche + (P.brief.decisionMaker ? ', ЛПР — ' + P.brief.decisionMaker : '') + '.' : '') +
+          '\nПризыв: ' + (kpPage.CTA_TYPES[P.cta.type] || P.cta.type) + ' — кнопка «' + P.cta.button + '».' +
+          (P.design.why ? '\nПочему так: ' + P.design.why : '');
+      }
       if (built.warnings.length) note += '\n\nСтраница КП\n' + built.warnings.map(item => '— ' + item).join('\n');
       if (demo) note += '\n\nДемо: предложено «' + demo.title + '» (' + demo.reason + '). Проверьте, что оно подходит клиенту.';
       else note += '\n\nДемо: подходящего демо студии не нашлось — раздел демо на странице скрыт. Ссылку можно вставить вручную.';

@@ -1,5 +1,5 @@
-// Интерактивная страница КП в стиле эталонных КП студии (учебный центр / центр развития):
-// содержание пишет агент (JSON), вёрстку, цены и калькулятор собирает CRM по шаблону.
+// Интерактивная страница КП: содержание, порядок блоков, CTA и дизайн-тему выбирает агент под аудиторию клиента (JSON),
+// CRM проверяет их (kp-design.cjs — тема и контраст), собирает вёрстку (kp-render.cjs — раскладки), цены и калькулятор.
 // PDF печатается из этой же страницы headless-браузером (chrome-headless-shell), а если его нет — простым PDF CRM.
 const fs = require('node:fs');
 const os = require('node:os');
@@ -8,6 +8,8 @@ const crypto = require('node:crypto');
 const {execFile} = require('node:child_process');
 
 const ASSETS = path.join(__dirname, 'kp-page-assets');
+const kpDesign = require('./kp-design.cjs');
+const kpRender = require('./kp-render.cjs');
 const BK_TG = 'https://t.me/ActivProfiStudio_Bot';
 const BK_MAX = 'https://max.ru/id2543190654_5_bot';
 const SITE = 'https://activprofistudio.ru/';
@@ -26,7 +28,7 @@ let assetCache = null;
 function assets() {
   if (!assetCache) {
     const read = name => fs.readFileSync(path.join(ASSETS, name), 'utf8').trim();
-    assetCache = {css: read('kp-page.css'), font: read('golos.b64'), mark: read('logo-mark.b64'), full: read('logo-full.b64')};
+    assetCache = {mark: read('logo-mark.b64')};
   }
   return assetCache;
 }
@@ -168,44 +170,154 @@ function cleanStages(raw, warnings, name) {
 }
 
 // raw — ответ агента (или сохранённая страница), count — число вариантов в форме.
-function cleanPage(raw, count, warnings = []) {
-  const source = raw && typeof raw === 'object' ? raw : {};
-  const unprefix = value => String(value || '').replace(/^\s*(сейчас|после(\s+автоматизации)?|было|стало)\s*[:—–-]\s*/i, '').replace(/^./, c => c.toUpperCase());
-  const pains = list(source.pains, 5).map(item => ({now: text(unprefix(pick(item, 'now', 'before', 'сейчас')), 170), after: text(unprefix(pick(item, 'after', 'после')), 170)})).filter(item => item.now && item.after).slice(0, 4);
-  const rawVariants = list(source.variants, 4);
+// ---------- библиотека блоков, заголовки, CTA ----------
+
+const BLOCKS = ['problems', 'solution', 'benefits', 'variants', 'calc', 'stages', 'compare', 'proof', 'faq', 'terms', 'next'];
+const REQUIRED_BLOCKS = ['problems', 'variants', 'terms', 'next'];
+// Заголовки эталонных КП студии: эталоны задают уровень, а не формулировки — такие заголовки не пропускаем.
+const BANNED_TITLES = ['Что перестанет отнимать время', 'Выберите, с чего начать', 'Каждый этап со своей оплатой и приёмкой', 'Сколько сэкономит автоматизация', 'Чем отличаются варианты', 'Как работаем', 'Начните с одного этапа', 'Посмотрите, как это работает', 'Скидка 10% по промокоду'];
+const FALLBACK_TITLES = {problems: 'Где сейчас уходят время и деньги', solution: 'Что мы сделаем', benefits: 'Что это даст', variants: 'Варианты и цены', calc: 'Посчитайте на своих цифрах', stages: 'План работ по этапам', compare: 'Варианты рядом', proof: 'Демо', faq: 'Частые вопросы', terms: 'Условия', next: 'Что дальше'};
+const CTA_TYPES = {call: 'созвон 20 минут', demo: 'показ демо', audit: 'бесплатный аудит процессов', calc: 'расчёт на цифрах клиента', consult: 'консультация', pilot: 'пилотный этап'};
+const CTA_DEFAULT = {
+  call: {headline: 'Обсудим за 20 минут', button: 'Записаться на созвон'},
+  demo: {headline: 'Покажем, как это будет работать у вас', button: 'Записаться на показ демо'},
+  audit: {headline: 'Разберём ваши процессы бесплатно', button: 'Записаться на бесплатный аудит'},
+  calc: {headline: 'Посчитаем выгоду на ваших цифрах', button: 'Получить расчёт'},
+  consult: {headline: 'Ответим на вопросы до решения', button: 'Получить консультацию'},
+  pilot: {headline: 'Начните с небольшого пилота', button: 'Обсудить пилот'},
+};
+const PLACEMENTS = ['header', 'after-problems', 'after-solution', 'after-benefits', 'after-variants', 'after-stages', 'after-compare', 'after-faq'];
+
+function normTitle(value) { return String(value || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ' ').trim(); }
+function bannedTitle(value) { const n = normTitle(value); return !!n && BANNED_TITLES.some(item => n.includes(normTitle(item))); }
+function cleanTitle(value, type, warnings) {
+  const title = text(value, 90);
+  if (title && !bannedTitle(title)) return title;
+  if (title) warnings.push('Заголовок «' + title + '» повторяет эталонное КП — заменён на «' + FALLBACK_TITLES[type] + '». Перегенерируйте, если нужен свой.');
+  return FALLBACK_TITLES[type];
+}
+
+// Порядок блоков выбирает агент; CRM добавляет обязательные и держит «боль → решение → выгода» и логику страницы.
+function cleanBlocks(raw, warnings = []) {
+  let blocks = [...new Set(list(raw, 20).map(item => String(item || '').trim().toLowerCase()).filter(item => BLOCKS.includes(item)))];
+  for (const need of REQUIRED_BLOCKS) if (!blocks.includes(need)) { if (raw && list(raw, 20).length) warnings.push('Блок «' + FALLBACK_TITLES[need] + '» обязательный — добавлен.'); blocks.push(need); }
+  // проблемы → решение → выгоды в этом порядке, на местах, которые выбрал агент
+  const story = ['problems', 'solution', 'benefits'].filter(item => blocks.includes(item));
+  const slots = blocks.map((item, index) => story.includes(item) ? index : -1).filter(index => index >= 0);
+  slots.forEach((slot, i) => { blocks[slot] = story[i]; });
+  // варианты — после истории; этапы и сравнение — после вариантов; условия и следующий шаг — в конце
+  const move = (item, after) => { if (!blocks.includes(item) || !blocks.includes(after)) return; if (blocks.indexOf(item) < blocks.indexOf(after)) { blocks.splice(blocks.indexOf(item), 1); blocks.splice(blocks.indexOf(after) + 1, 0, item); } };
+  move('variants', 'problems');
+  move('stages', 'variants');
+  move('compare', 'variants');
+  blocks = blocks.filter(item => item !== 'terms' && item !== 'next').concat(['terms', 'next']);
+  return blocks;
+}
+
+function cleanCta(raw, warnings = []) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const type = CTA_TYPES[src.type] ? src.type : 'call';
+  const def = CTA_DEFAULT[type];
+  const placement = [...new Set(list(src.placement, 8).map(item => String(item || '').trim().toLowerCase()).filter(item => PLACEMENTS.includes(item)))];
+  return {
+    type,
+    headline: text(src.headline, 90) || def.headline,
+    text: text(src.text, 260) || 'Выберите удобное время в нашем боте — подтверждение придёт сразу. Или просто ответьте на письмо с этим предложением.',
+    // Главная кнопка ведёт в Telegram, вторая — в Макс: подписи с другим мессенджером заменяем.
+    button: (/(^|[^a-zа-яё])(max|макс)([^a-zа-яё]|$)/i.test(String(src.button || '')) ? '' : text(src.button, 40)) || def.button,
+    secondary: (/telegram|телеграм/i.test(String(src.secondary || '')) ? '' : text(src.secondary, 40)) || 'Написать в Макс',
+    placement: placement.length ? placement : ['after-variants'],
+  };
+}
+
+// raw — ответ агента (или сохранённая страница), count — число вариантов в форме.
+function cleanPage(rawInput, count, warnings = []) {
+  let raw = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  // Страница v3 (до тем и блоков): переводим в новую форму.
+  if (!raw.v && !raw.problems && Array.isArray(raw.pains)) {
+    raw = {...raw, cover: {title: raw.title, sub: raw.sub, weeks: raw.weeks}, problems: {items: raw.pains.map(item => ({pain: item.now, solution: item.after, gain: ''}))},
+      compare: {rows: raw.compare}, proof: {steps: raw.demoSteps}, terms: {monthly: raw.monthly, separate: raw.separate}, next: {steps: raw.next},
+      blocks: ['problems', 'variants', 'calc', 'stages', 'compare', 'proof', 'terms', 'next'], calcUseful: true};
+  }
+  const unprefix = value => String(value || '').replace(/^\s*(сейчас|после(\s+автоматизации)?|было|стало|проблема|решение|результат)\s*[:—–-]\s*/i, '').replace(/^./, c => c.toUpperCase());
+  const iconName = value => { const name = String(value || '').trim().toLowerCase(); return kpDesign.ICONS[name] ? name : ''; };
+  const brief = raw.brief && typeof raw.brief === 'object' ? raw.brief : {};
+  const designFixes = [];
+  const chosen = kpDesign.cleanDesign(raw.design, designFixes);
+  warnings.push(...designFixes);
+  const cover = raw.cover && typeof raw.cover === 'object' ? raw.cover : {};
+  const P = raw.problems && typeof raw.problems === 'object' ? raw.problems : {};
+  const S = raw.solution && typeof raw.solution === 'object' ? raw.solution : {};
+  const B = raw.benefits && typeof raw.benefits === 'object' ? raw.benefits : {};
+  const heads = raw.heads && typeof raw.heads === 'object' ? raw.heads : {};
+  const head = (type, value) => ({title: cleanTitle(value?.title, type, warnings), lead: text(value?.lead, 260)});
+  const pairs = (value, max, a, b) => list(value, max).map(item => ({title: text(pick(item, 'title', a), 80), text: text(pick(item, 'text', b), 300)})).filter(item => item.title && item.text);
+  const rawVariants = list(raw.variants, 4);
   const variants = Array.from({length: count}, (_, index) => {
     const item = rawVariants[index] || {};
-    const name = 'вариант ' + (index + 1);
     return {
       benefit: text(pick(item, 'benefit', 'short'), LIMIT.short),
-      composition: text(pick(item, 'composition', 'summary'), 200),
+      composition: text(pick(item, 'composition', 'summary'), 220),
       head: text(pick(item, 'head', 'headline'), 150),
       scope: text(item.scope, 400),
       duration: text(pick(item, 'duration', 'srok'), 40),
-      firstResult: text(item.firstResult, 40),
       recommended: item.recommended === true,
-      stages: cleanStages(item.stages, warnings, name),
+      stages: cleanStages(item.stages, warnings, 'вариант ' + (index + 1)),
     };
   });
   let recommended = variants.findIndex(item => item.recommended);
-  if (recommended < 0) recommended = Math.min(count - 1, Math.max(0, Number(source.recommended) - 1 || 0));
+  if (recommended < 0) recommended = Math.min(count - 1, Math.max(0, Number(raw.recommended) - 1 || 0));
   variants.forEach((item, index) => { item.recommended = index === recommended; });
-  const compare = list(source.compare, 8).map(row => ({label: text(row?.label, 60), cells: Array.from({length: count}, (_, i) => text(list(row?.cells, 4)[i], LIMIT.cell) || '—')})).filter(row => row.label && !/^срок/i.test(row.label));
-  const pairs = (value, max, a, b) => list(value, max).map(item => ({title: text(pick(item, 'title', a), 70), text: text(pick(item, 'text', b), 260)})).filter(item => item.title && item.text);
-  return {
-    title: text(source.title, LIMIT.title),
-    sub: text(source.sub, LIMIT.sub),
-    weeks: text(pick(source, 'weeks', 'firstResult'), 20),
-    pains,
+  const compareRaw = Array.isArray(raw.compare) ? {rows: raw.compare} : (raw.compare || {});
+  const rows = list(compareRaw.rows, 8).map(row => ({label: text(row?.label, 60), cells: Array.from({length: count}, (_, i) => text(list(row?.cells, 4)[i], LIMIT.cell) || '—')})).filter(row => row.label && !/^(срок|цена)/i.test(row.label));
+  const faqRaw = raw.faq && typeof raw.faq === 'object' ? raw.faq : {};
+  const termsRaw = raw.terms && typeof raw.terms === 'object' ? raw.terms : {};
+  const nextRaw = raw.next && typeof raw.next === 'object' && !Array.isArray(raw.next) ? raw.next : {steps: raw.next};
+  const proofRaw = raw.proof && typeof raw.proof === 'object' ? raw.proof : {};
+  const page = {
+    v: 4,
+    brief: {
+      niche: text(brief.niche, 120), audience: text(brief.audience, 200), decisionMaker: text(brief.decisionMaker, 120), size: text(brief.size, 120),
+      pains: list(brief.pains, 5).map(item => text(item, 160)).filter(Boolean), gains: list(brief.gains, 5).map(item => text(item, 160)).filter(Boolean),
+      valueDriver: text(brief.valueDriver, 40), tone: text(brief.tone, 60),
+    },
+    design: {style: chosen.style, layout: chosen.layout, fonts: chosen.fonts, cards: chosen.cards, icons: chosen.icons, palette: chosen.palette, why: text(raw.design?.why, 300)},
+    blocks: cleanBlocks(raw.blocks, warnings),
+    cta: cleanCta(raw.cta, warnings),
+    cover: {kicker: text(cover.kicker, 70), title: text(cover.title, LIMIT.title) || 'Автоматизация без ручной рутины', sub: text(cover.sub, LIMIT.sub), weeks: text(pick(cover, 'weeks', 'firstResult'), 20), weeksLabel: text(cover.weeksLabel, 50) || 'недели до первого результата', panelTitle: 'Что изменится'},
+    problems: {...head('problems', P), labels: list(P.labels, 3).length === 3 ? P.labels.map(item => text(item, 30) || '—') : ['Как сейчас', 'Что меняем', 'Что получаете'],
+      items: list(P.items, 5).map(item => ({icon: iconName(item?.icon), pain: text(unprefix(pick(item, 'pain', 'now')), 170), solution: text(unprefix(pick(item, 'solution', 'after')), 220), gain: text(unprefix(item?.gain), 140)})).filter(item => item.pain && item.solution)},
+    solution: {...head('solution', S), points: list(S.points, 6).map(item => ({icon: iconName(item?.icon), title: text(item?.title, 80), text: text(item?.text, 260)})).filter(item => item.title)},
+    benefits: {...head('benefits', B), items: list(B.items, 4).map(item => ({icon: iconName(item?.icon), value: text(item?.value, 40), label: text(item?.label, 140)})).filter(item => item.value && item.label)},
+    heads: {variants: head('variants', heads.variants), stages: head('stages', heads.stages), calc: head('calc', heads.calc)},
+    recLabel: text(raw.recLabel, 30) || 'Рекомендуем',
     variants,
     recommended,
-    compare,
-    monthly: text(source.monthly, 400),
-    separate: text(source.separate, 400),
-    demoSteps: pairs(source.demoSteps, 5, 'step', 'what'),
-    next: pairs(source.next, 3, 'step', 'what'),
-    calc: cleanCalc(source.calc, count, warnings),
+    compare: {...head('compare', compareRaw), rows},
+    proof: {...head('proof', proofRaw), steps: pairs(proofRaw.steps, 5, 'step', 'what')},
+    faq: {...head('faq', faqRaw), items: list(faqRaw.items, 6).map(item => ({q: text(pick(item, 'q', 'question'), 160), a: text(pick(item, 'a', 'answer'), 420)})).filter(item => item.q && item.a)},
+    terms: {...head('terms', termsRaw), monthly: text(termsRaw.monthly, 400), separate: text(termsRaw.separate, 400)},
+    next: {...head('next', nextRaw), steps: pairs(nextRaw.steps, 3, 'step', 'what')},
+    calc: null,
   };
+  if (page.problems.items.length > 4) page.problems.items = page.problems.items.slice(0, 4);
+  const drop = (type, why) => { if (page.blocks.includes(type)) { page.blocks = page.blocks.filter(item => item !== type); if (why) warnings.push(why); } };
+  // Этапы с оплатой и приёмкой — стандарт студии: если агент их расписал, а блок не поставил, ставим после вариантов (и калькулятора).
+  if (!page.blocks.includes('stages') && variants.some(item => item.stages.length)) {
+    const after = Math.max(page.blocks.indexOf('variants'), page.blocks.indexOf('calc'));
+    page.blocks.splice(after + 1, 0, 'stages');
+  }
+  if (!page.solution.points.length) drop('solution');
+  if (!page.benefits.items.length) drop('benefits');
+  if (!page.compare.rows.length || count < 2) drop('compare');
+  if (!page.faq.items.length) drop('faq');
+  if (raw.calcUseful === false) drop('calc');
+  if (page.blocks.includes('calc')) {
+    if (raw.calc && typeof raw.calc === 'object') page.calc = cleanCalc(raw.calc, count, warnings);
+    else drop('calc', 'Калькулятор выгоды не собран — блок убран со страницы.');
+  }
+  if (!page.next.steps.length) page.next.steps = [{title: CTA_DEFAULT[page.cta.type].button, text: page.cta.text}, {title: 'Фиксируем состав и цену', text: 'Уточняем объём и закрепляем этапы в договоре.'}, {title: 'Старт первого этапа', text: 'Первый результат — в срок, указанный в варианте.'}];
+  return page;
 }
 
 function suggestDemo(textValue, codes = []) {
@@ -219,19 +331,6 @@ function cleanDemo(value) {
   const url = String(value || '').trim();
   return /^https:\/\/[^\s"'<>]{4,400}$/i.test(url) ? url : '';
 }
-
-// ---------- вёрстка ----------
-
-function esc(value) {
-  return String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
-}
-function thousand(value) {
-  const n = Math.round(Number(value) || 0);
-  if (n >= 1e6) return (Math.round(n / 1e4) / 100).toLocaleString('ru-RU') + ' млн ₽';
-  if (n >= 1e4) return (Math.round(n / 100) / 10).toLocaleString('ru-RU') + ' тыс. ₽';
-  return n.toLocaleString('ru-RU') + ' ₽';
-}
-function from(value) { return 'от ' + thousand(value); }
 
 function variantPrices(variant) {
   const subtotal = (variant.lines || []).reduce((sum, line) => sum + (Number(line.qty) || 0) * (Number(line.price) || 0), 0);
@@ -256,84 +355,8 @@ function companyLabel(client) {
   return candidates[0] || '';
 }
 
-function bk(cls = 'o', sm = ' sm') {
-  return `<a class="b ${cls}${sm}" href="${BK_TG}" target="_blank" rel="noopener">Записаться в Telegram</a><a class="b ${cls}${sm}" href="${BK_MAX}" target="_blank" rel="noopener">Записаться в Макс</a>`;
-}
-const PONLY = `<span class="ponly" style="margin-top:6px">Записаться на созвон: Telegram <a href="${BK_TG}">t.me/ActivProfiStudio_Bot</a> · Макс <a href="${BK_MAX}">max.ru/id2543190654_5_bot</a></span>`;
-
-function calcHtml(calc, names, prices, promo) {
-  let fields = '';
-  for (const group of calc.groups) {
-    fields += `<h3>${esc(group.title)}</h3>`;
-    for (const f of group.fields) {
-      fields += `<div class="bc-f"><div class="bc-l"><label for="bc_${f.key}n">${esc(f.label)}</label><input type="number" id="bc_${f.key}n" min="${f.min}" step="${f.step}" value="${f.value}" data-k="${f.key}"></div><input type="range" id="bc_${f.key}" min="${f.min}" max="${f.max}" step="${f.step}" value="${f.value}" data-k="${f.key}" aria-label="${esc(f.label)}"></div>`;
-    }
-  }
-  const sel = 0;
-  const vs = names.map((name, i) => `<button type="button" data-i="${i}" class="${i === sel ? 'on' : ''}">Вариант ${i + 1}<small>${esc(name)}</small></button>`).join('');
-  const pr = promo ? `<label class="bc-pr"><input type="checkbox" id="bc_promo"> С промокодом ${PROMO.code}: −${PROMO.pct}% к цене при договоре до ${PROMO.until}</label>` : '';
-  const pct = calc.variants.map((v, i) => names[i] + ' ' + Math.round(v.auto * 100) + '%').join(', ');
-  const asm = [
-    'Доля ручной работы, которую убирает вариант: ' + pct + '.',
-    calc.losses.length ? 'Какую часть потерь возвращает вариант: ' + calc.variants.map((v, i) => names[i] + ' ' + Math.round((v.recover[0] || 0) * 100) + '%').join(', ') + '.' : '',
-    calc.variants.some(v => v.run) ? 'Ежемесячные расходы на серверы и сервисы вычитаются: ' + calc.variants.map((v, i) => names[i] + ' ' + v.run.toLocaleString('ru-RU') + ' ₽').join(', ') + '.' : 'Ежемесячные расходы на хостинг, сервисы и ИИ в расчёт не входят: точную сумму назовём после выбора состава.',
-    'Цена варианта — нижняя граница «от» из предложения.',
-    ...calc.assumptions,
-  ].filter(Boolean).map(item => `<li>${esc(item)}</li>`).join('');
-  const html = `<div class="bc" id="bcalc"><div class="bc-in"><p class="bc-cap">${esc(calc.caption)}</p><h3>Какой вариант посчитать</h3><div class="bc-vs" id="bc_vs">${vs}</div>${pr}<p class="bc-ponly" id="bc_vtxt" style="font-size:14px;margin:0 0 8px"></p>${fields}</div>
-<div><div class="bc-out" aria-live="polite"><div class="bc-now"><div><span>Ручная работа сейчас, в месяц</span><b id="bc_h">0 ч</b></div><div><span>Это стоит в месяц</span><b id="bc_c">0 ₽</b></div></div>
-<div class="bc-row"${calc.losses.length ? '' : ' style="display:none"'}><span id="bc_lossL"></span><b id="bc_loss"></b></div>
-<div class="bc-row"><span>Вариант <span id="bc_vn" style="display:inline;color:#fff"></span>: высвобождается времени</span><b id="bc_sh"></b></div>
-<div class="bc-row"><span>Экономия на ручной работе в месяц</span><b id="bc_sr"></b></div>
-<div class="bc-row"${calc.losses.length ? '' : ' style="display:none"'}><span id="bc_exL"></span><b id="bc_ex"></b></div>
-<div class="bc-row" id="bc_runR"><span>Ежемесячные расходы на серверы и сервисы</span><b id="bc_run" class="neg"></b></div>
-<div class="bc-row tot"><span>Чистая выгода в месяц</span><b id="bc_net"></b></div>
-<div class="bc-row"><span>Стоимость варианта <span id="bc_pl" style="display:inline"></span></span><b id="bc_p"></b></div>
-<div class="bc-big"><div><span>Окупаемость</span><b id="bc_pb"></b></div><div><span>Выгода за 12 месяцев с учётом цены</span><b id="bc_y"></b></div></div>
-<p class="bc-msg" id="bc_msg"></p>
-<div class="bc-ch"><div class="t">Накопленная выгода минус стоимость варианта, по месяцам</div><div class="bc-bars" id="bc_bars"></div><div class="bc-mx">${Array.from({length: 12}, (_, i) => `<span>${i + 1}</span>`).join('')}</div></div></div>
-</div></div>
-<div class="bc-tw"><table class="bc-tab"><thead><tr><th>Все варианты при этих цифрах</th><th>Выгода в месяц</th><th>Цена</th><th>Окупаемость</th><th>За 12 месяцев</th></tr></thead><tbody id="bc_tab"></tbody></table></div>
-<ul class="bc-asm"><li><b>Пример расчёта. Точно посчитаем по цифрам вашей компании.</b> Допущения ориентировочные, это не гарантия экономии.</li>${asm}</ul>
-<div class="bc-cta"><p><b>Проверим расчёт на ваших цифрах.</b> Расчёт ориентировочный, на созвоне уточним.</p><div class="bcb"><a href="${BK_TG}" target="_blank" rel="noopener">Записаться в Telegram</a><a href="${BK_MAX}" target="_blank" rel="noopener">Записаться в Макс</a></div><p class="bc-ponly" style="width:100%">Записаться на созвон: Telegram <a style="background:none;color:var(--t);padding:0;display:inline" href="${BK_TG}">t.me/ActivProfiStudio_Bot</a> · Макс <a style="background:none;color:var(--t);padding:0;display:inline" href="${BK_MAX}">max.ru/id2543190654_5_bot</a></p></div>`;
-  const data = {
-    V: calc.variants.map((v, i) => ({name: names[i], p: prices[i], pl: from(prices[i]), auto: v.auto, recover: v.recover, run: v.run})),
-    sel, pct: promo ? PROMO.pct : 0, hours: calc.hours, rate: calc.rate, losses: calc.losses,
-  };
-  const js = `(function(){const D=${JSON.stringify(data).replace(/</g, '\\u003c')};const $=i=>document.getElementById(i);let sel=D.sel;
-const f=n=>(n<0?'−':'')+Math.abs(Math.round(n)).toLocaleString('ru-RU'),R=n=>f(n)+' ₽',kR=n=>(n<0?'−':'')+(Math.abs(n)>=1e6?(Math.abs(n)/1e6).toFixed(2).replace('.',',')+' млн ₽':(Math.abs(n)<1e5?(Math.round(Math.abs(n)/100)/10).toLocaleString('ru-RU'):Math.round(Math.abs(n)/1000).toLocaleString('ru-RU'))+' тыс. ₽');
-const ks=[...document.querySelectorAll('#bcalc input[type=range]')].map(e=>e.dataset.k);
-function vals(){const v={};ks.forEach(k=>v[k]=Math.max(0,+$('bc_'+k+'n').value||0));return v}
-function model(v,V){let mins=0;D.hours.forEach(x=>{mins+=(v[x.qty]||0)*(x.perWeek?4.3:1)*(v[x.minutes]||0)});const h=mins/60,cost=h*(v[D.rate]||0);
-const L=D.losses.map(l=>l.factors.reduce((a,k)=>a*(v[k]||0),1)*l.percents.reduce((a,k)=>a*(v[k]||0)/100,1));const loss=L.reduce((a,b)=>a+b,0);
-const sh=h*V.auto,sr=sh*(v[D.rate]||0),ex=L.reduce((a,b,i)=>a+b*(V.recover[i]||0),0);
-return {h,cost,loss,lossL:D.losses.map(l=>l.label).join('; '),sh,sr,ex,exL:'возвращённая часть потерь',run:V.run}}
-function price(V){const p=$('bc_promo');return V.p*(p&&p.checked?(100-D.pct)/100:1)}
-function res(v,i){const V=D.V[i],m=model(v,V),run=m.run||0,net=m.sr+m.ex-run,P=price(V);const pb=net>0?P/net:Infinity;return Object.assign(m,{V,run,net,P,pb,y:12*net-P})}
-function pbT(pb){return pb===Infinity?'не окупается':pb<1?'меньше 1 мес.':(pb<10?pb.toFixed(1).replace('.',','):Math.round(pb))+' мес.'}
-function calc(){const v=vals(),r=res(v,sel);
- $('bc_h').textContent=f(r.h)+' ч';$('bc_c').textContent=R(r.cost);$('bc_lossL').textContent='Сейчас теряется в месяц: '+r.lossL;$('bc_loss').textContent=R(r.loss);
- $('bc_vn').textContent=(sel+1)+' «'+r.V.name+'»';$('bc_sh').textContent=f(r.sh)+' ч';$('bc_sr').textContent='+'+R(r.sr);
- $('bc_exL').textContent=r.ex>0?'Плюс '+r.exL:'Дополнительный доход в этом варианте не считаем';$('bc_ex').textContent=r.ex>0?'+'+R(r.ex):'0 ₽';
- $('bc_runR').style.display=r.V.run?'':'none';$('bc_run').textContent='−'+R(r.run);
- $('bc_net').textContent=R(r.net);$('bc_net').className=r.net<0?'neg':'';
- const pc=$('bc_promo')&&$('bc_promo').checked;$('bc_pl').textContent='('+r.V.pl+(pc?', с промокодом':'')+')';$('bc_p').textContent=R(r.P);
- $('bc_pb').textContent=pbT(r.pb);$('bc_pb').className=r.pb>12?'neg':'';$('bc_y').textContent=(r.y>0?'+':'')+R(r.y);$('bc_y').className=r.y<0?'neg':'';
- $('bc_msg').textContent=r.net<=0?'При этих цифрах вариант не окупается: экономия меньше ежемесячных расходов. Посмотрите вариант попроще или подставьте свои объёмы.':r.pb<=12?'Вложения возвращаются на '+Math.ceil(r.pb)+'-м месяце, дальше выгода копится каждый месяц.':'За первый год вложения не вернутся полностью: окупаемость около '+pbT(r.pb)+' Это честный расчёт при этих объёмах; при большем потоке срок короче.';
- $('bc_vtxt').textContent='Пример расчёта для варианта '+(sel+1)+' «'+r.V.name+'»'+(pc?', с промокодом':'')+'. Цифры по умолчанию, их можно поменять в онлайн-версии.';
- const cum=[];for(let k=1;k<=12;k++)cum.push(r.net*k-r.P);const mx=Math.max(1,...cum.map(c=>Math.max(c,0))),mn=Math.max(1,...cum.map(c=>Math.max(-c,0))),H=120,z=H*mx/(mx+mn);
- $('bc_bars').innerHTML='<i style="top:'+z+'px"></i>'+cum.map(c=>{const h=Math.max(2,Math.abs(c)/(mx+mn)*H);return '<div class="bc-bar" title="'+R(c)+'"><s class="'+(c>=0?'p':'n')+'" style="'+(c>=0?'top:'+(z-h)+'px;height:'+h+'px':'top:'+z+'px;height:'+h+'px')+'"></s></div>'}).join('');
- $('bc_tab').innerHTML=D.V.map((V,i)=>{const q=res(v,i);const n=document.createElement('td');n.textContent=(i+1)+'. '+V.name;return '<tr class="'+(i===sel?'on':'')+'">'+n.outerHTML+'<td class="'+(q.net<0?'neg':'')+'">'+R(q.net)+'</td><td>'+kR(q.P)+'</td><td class="'+(q.pb>12?'neg':'')+'">'+pbT(q.pb)+'</td><td class="'+(q.y<0?'neg':'')+'">'+(q.y>0?'+':'')+kR(q.y)+'</td></tr>'}).join('')}
-document.querySelectorAll('#bcalc input[type=range]').forEach(e=>e.addEventListener('input',()=>{$('bc_'+e.dataset.k+'n').value=e.value;calc()}));
-document.querySelectorAll('#bcalc input[type=number]').forEach(e=>e.addEventListener('input',()=>{const r=$('bc_'+e.dataset.k);if(r)r.value=e.value;calc()}));
-document.querySelectorAll('#bc_vs button').forEach(b=>b.onclick=()=>{sel=+b.dataset.i;document.querySelectorAll('#bc_vs button').forEach(x=>x.classList.toggle('on',x===b));calc()});
-if($('bc_promo'))$('bc_promo').addEventListener('change',calc);calc();window.bcSel=i=>{const b=document.querySelector('#bc_vs button[data-i="'+i+'"]');if(b)b.click()}})();`;
-  return {html, js};
-}
-
-// page — очищенное содержание (cleanPage), document — форма КП (kp.cleanDocument), meta — {client, author, date, version, demo, today}
+// page — содержание (cleanPage), document — форма КП (kp.cleanDocument), meta — {client, author, date, version, demo, today}
 function renderPage(pageRaw, document, meta = {}) {
-  const A = assets();
   const variantsForm = document.variants || [];
   const page = cleanPage(pageRaw, variantsForm.length);
   const today = String(meta.today || new Date(Date.now() + 10 * 3600e3).toISOString().slice(0, 10));
@@ -353,90 +376,8 @@ function renderPage(pageRaw, document, meta = {}) {
     };
   });
   if (!V.length) throw new Error('Нет вариантов для страницы КП');
-  const rec = Math.max(1, V.findIndex(v => v.rec) + 1);
-  const minPrice = Math.min(...V.map(v => v.price));
-  const title = page.title || 'Автоматизация без ручной рутины';
-  const sub = page.sub || ('Предложение для ' + (companyLabel(meta.client) || 'вашей компании'));
-  const weeks = page.weeks || V[rec - 1].stages[0].when || 'от 2';
-  const company = companyLabel(meta.client);
-  const e = esc;
-
-  const ps = page.pains.map(p => `<div class="pr"><div class="pw">${e(p.now)}</div><div class="parr">→</div><div class="pn">${e(p.after)}</div></div>`).join('');
-  const sums = V.map((v, i) => `<div class="sum${v.rec ? ' rec' : ''}">${v.rec ? '<div class="tagrec">Рекомендуем</div>' : ''}<div class="sv">Вариант ${i + 1} · ${e(v.name)}</div><div class="sb">${e(v.benefit)}</div><div class="sh">${e(v.composition)}</div><div class="sp">${e(from(v.price))}</div><div class="ss">${e(v.srok)} · этапов: ${v.stages.length}</div>${promo ? `<div class="pp">С промокодом ${PROMO.code}: ${e(from(v.promoPrice))}</div>` : ''}<a class="b ${v.rec ? 'o' : 's'} noprint" href="#var" data-goto="${i + 1}">Смотреть этапы</a></div>`).join('');
-  const tabs = V.map((v, i) => `<button class="tab${i + 1 === rec ? ' on' : ''}" data-v="${i + 1}">Вариант ${i + 1}<small>${e(v.name)}</small></button>`).join('');
-  const vps = V.map((v, i) => {
-    const st = v.stages.map((s, j) => `<details class="stg"${j === 0 ? ' open' : ''}><summary><span class="snum">Этап ${j + 1}</span><span class="sben">${e(s.title)}</span><span class="spr">${e(from(s.price))}<small>${e(s.when)}</small>${promo ? `<span class="pp">с промокодом ${e(from(s.promoPrice))}</span>` : ''}</span><span class="chev"></span></summary>
-<div class="sbody"><p class="ec"><b>Что экономите</b>${e(s.saves || '—')}</p><p class="pb"><b>Какую проблему убирает</b>${e(s.problem || '—')}</p><p><b>Что делаем</b>${e(s.does || '—')}</p><p><b>Что принимаете</b>${e(s.accepts || '—')}</p><div class="pay"><span>Оплата этапа: <strong>${e(from(s.price))}</strong>${promo ? ` (с промокодом ${PROMO.code}: ${e(from(s.promoPrice))})` : ''} перед стартом этапа</span><span>${j + 1 < v.stages.length ? 'Следующий этап только после вашей приёмки' : 'Финальная приёмка и передача системы'}</span></div></div></details>`).join('');
-    return `<div class="vpanel${i + 1 === rec ? ' on' : ''}" data-v="${i + 1}"><div class="band"><div><div class="bk">Вариант ${i + 1} из ${V.length} · ${e(v.name)}</div><div class="bt">${e(v.head)}</div></div>
-<div class="br"><b>${e(from(v.price))}</b><span>${e(v.srok)} · этапов: ${v.stages.length} · первый этап ${e(from(v.stages[0].price))}</span>${promo ? `<a class="bpromo" href="#promo">С промокодом ${PROMO.code}: ${e(from(v.promoPrice))}</a>` : ''}</div></div>
-${v.scope ? `<div class="scope">${e(v.scope)}</div>` : ''}${st}
-<div class="vcta"><p><b>Хотите начать с варианта ${i + 1}?</b> Выберите время для созвона на 20 минут или просто ответьте на письмо с этим КП.${promo ? ` Назовите промокод ${PROMO.code} при созвоне или в ответе на письмо.` : ''}${PONLY}</p><div class="bb">${bk()}${demo ? `<a class="b s sm" href="${e(demo)}" target="_blank" rel="noopener">Открыть демо</a>` : ''}</div></div></div>`;
-  }).join('');
-  const cmpHead = '<tr><th></th>' + V.map((v, i) => `<th>Вариант ${i + 1} · ${e(v.name)}<br><span style="font-weight:400;opacity:.8">${e(from(v.price))}</span></th>`).join('') + '</tr>';
-  const cmpRowsData = [...page.compare.map(row => [row.label, ...row.cells]), ['Срок', ...V.map(v => v.srok)], ['Этапов', ...V.map(v => String(v.stages.length))]];
-  const cmpRows = cmpRowsData.map(row => '<tr><th>' + e(row[0]) + '</th>' + row.slice(1).map((cell, k) => `<td${k + 1 === rec ? ' class=x2' : ''}>${e(cell)}</td>`).join('') + '</tr>').join('');
-  const conds = [
-    ['Оплата и приёмка', 'Каждый этап оплачивается перед стартом. Следующий этап начинается только после того, как вы приняли предыдущий. В каждый этап входят тестирование, исправление ошибок при приёмке и обучение ваших сотрудников.'],
-    ['Сроки', 'Отсчёт после получения данных, примеров и доступов. При интеграциях и согласованиях срок может вырасти, об этом договоримся до старта.'],
-    ['Ежемесячные расходы', page.monthly || 'Хостинг, ИИ, шлюзы мессенджеров и эквайринг оплачиваются отдельно по тарифам сервисов и в стоимость внедрения не входят. Точную сумму назовём после выбора состава.'],
-    ['Что оценивается отдельно', page.separate || 'Перенос старой истории, нестандартные интеграции, телефония и доработки сверх согласованного состава этапа.'],
-    ...(demo ? [['Демо', 'Демо показывает, как может выглядеть система. Это прототип, а не готовый продукт: данные в нём вымышленные, разделы настраиваются под ваши процессы.']] : []),
-    ['Оценка', 'Цены указаны «от» и предварительно. Итоговую цену и срок фиксируем после созвона и согласования состава работ.' + (promo ? ` Промокод ${PROMO.code} даёт скидку ${PROMO.pct}% при подписании договора до ${PROMO.until}.` : '')],
-  ].map(([a, b]) => `<div class="cd"><h3>${e(a)}</h3><p>${e(b)}</p></div>`).join('');
-  const nextDefault = [
-    {title: 'Созвон 20 минут', text: 'Расскажете, как сейчас устроена работа. Подберём вариант и состав первого этапа.'},
-    {title: 'Пришлите данные', text: 'Примеры заявок, таблиц и документов, с которыми работаете сейчас.'},
-    {title: 'Старт первого этапа', text: 'Фиксируем цену и срок, вы платите только за первый этап.'},
-  ];
-  const nxt = nextDefault.map((item, i) => page.next[i] || item).map((item, i) => `<div><i>${i + 1}</i><b>${e(item.title)}</b><span>${e(item.text)}</span></div>`).join('');
-  const names = V.map(v => v.name);
-  const W = calcHtml(page.calc, names, V.map(v => v.price), promo);
-  let promoStrip = '';
-  let promoSec = '';
-  if (promo) {
-    promoStrip = `<div class="promo" id="promotop"><div class="w"><span class="pcode">${PROMO.code}</span><span><b>Скидка ${PROMO.pct}%</b> на все этапы при подписании договора до ${PROMO.until}. Назовите промокод при созвоне или в ответе на письмо.</span><a href="#promo">Цены со скидкой →</a></div></div>`;
-    const rows = V.map((v, i) => `<tr><td>Вариант ${i + 1} · ${e(v.name)}</td><td>${e(from(v.price))}</td><td class="pp">${e(from(v.promoPrice))}</td><td>${e(from(v.stages[0].price))} → ${e(from(v.stages[0].promoPrice))}</td></tr>`).join('');
-    promoSec = `<section class="s g" id="promo"><div class="w"><div class="sk">Промокод</div><h2>Скидка ${PROMO.pct}% по промокоду <span class="pcode" style="font-size:26px">${PROMO.code}</span></h2><p style="margin:-10px 0 18px">Действует при подписании договора до ${PROMO.until} на все этапы выбранного варианта. Назовите промокод при созвоне или в ответе на письмо.</p><div class="tw"><table class="ptab"><thead><tr><th>Вариант</th><th>Цена</th><th>С промокодом</th><th>Первый этап</th></tr></thead><tbody>${rows}</tbody></table></div><div class="vcta" style="margin-top:16px"><p><b>Чтобы успеть до ${PROMO.until},</b> запишитесь на созвон заранее: обсудим вариант и подготовим договор.${PONLY}</p><div class="bb">${bk()}</div></div></div></section>`;
-  }
-  const demoSteps = page.demoSteps.length ? page.demoSteps : [];
-  const demoSec = demo ? `<section class="s" id="demo"><div class="w"><div class="sk">Демо</div><h2>Посмотрите, как это работает</h2><div class="demo">${demoSteps.length ? `<ol class="dl">${demoSteps.map(s => `<li><b>${e(s.title)}</b>${e(s.text)}</li>`).join('')}</ol>` : '<div></div>'}
-<div class="dbox"><h3>Интерактивное демо</h3><p>Работает в браузере и с телефона, ничего устанавливать не нужно. Данные в демо вымышленные.</p><p style="color:#FFD9C2"><b>Это прототип, а не готовый продукт.</b> Разделы, поля, документы и сообщения настраиваются под ваши процессы: лишнее уберём, недостающее добавим.</p><a class="b o" href="${e(demo)}" target="_blank" rel="noopener">Открыть демо</a><p class="ponly" style="margin-top:10px">${e(demo)}</p></div></div></div></section>` : '';
-  const forWhom = [company ? 'Для: ' + company : '', meta.date ? String(meta.date) : '', meta.version ? 'версия ' + meta.version : '', 'предварительный расчёт'].filter(Boolean).join(' · ');
-  const author = text(meta.author, 80) || 'Ксения Симанихина';
-  const css = A.css.replace('%FONT%', A.font);
-  return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>КП АктивПрофи: ${e(title)}</title><link rel="icon" href="${A.mark}"><style>${css}</style></head><body>
-<header><div class="w"><a class="logo" href="#top"><img src="${A.mark}" alt="">АктивПрофи</a><nav><a href="#pains">Задачи</a><a href="#sum">Варианты</a>${promo ? '<a href="#promo">Промокод</a>' : ''}<a href="#calc">Калькулятор выгоды</a><a href="#var">Этапы</a>${demo ? '<a href="#demo">Демо</a>' : ''}<a href="#cmp">Сравнение</a><a href="#cond">Условия</a></nav>
-<div class="hb">${demo ? `<a class="b s sm" href="${e(demo)}" target="_blank" rel="noopener">Открыть демо</a>` : ''}<a class="b o sm" href="#next">Записаться на созвон</a></div></div></header>
-${promoStrip}<section class="hero" id="top"><div class="w"><div class="lg"><img src="${A.full}" alt="АктивПрофи"></div><div>
-<div class="k">Коммерческое предложение</div><h1>${e(title)}</h1><p class="sub">${e(sub)}</p>
-<div class="nums"><div><b>${e(weeks)}</b><span>${/нед/.test(weeks) ? 'до первого результата' : 'недель до первого результата'}</span></div><div><b>${e(minPrice >= 1e6 ? 'от ' + (Math.round(minPrice / 1e4) / 100).toLocaleString('ru-RU') : 'от ' + Math.round(minPrice / 1000).toLocaleString('ru-RU'))}</b><span>${minPrice >= 1e6 ? 'млн' : 'тыс.'} ₽, оплата по этапам</span></div></div>
-<div class="sig"><b>${e(author)}</b>АктивПрофи · activprofistudio.ru${forWhom ? '<br>' + e(forWhom) : ''}</div>
-<div class="acts">${demo ? `<a class="b o" href="${e(demo)}" target="_blank" rel="noopener">Открыть демо</a>` : ''}<a class="b ${demo ? 'wh' : 'o'}" href="#sum">Смотреть варианты</a><a class="b wh" href="#calc">Посчитать выгоду</a><button class="b wh noprint" onclick="window.print()">Сохранить в PDF</button></div>
-${demo ? `<p style="margin:12px 0 0;color:#D7F1F3;font-size:14px">Демо: это прототип, а не готовый продукт. Разделы, документы и сообщения настраиваются под ваши процессы.</p><p class="ponly" style="color:#D7F1F3">Демо: ${e(demo)}</p>` : ''}</div></div></section>
-${ps ? `<section class="s" id="pains"><div class="w"><div class="sk">Задачи</div><h2>Что перестанет отнимать время</h2><div class="ph"><span>Сейчас</span><span></span><span>После автоматизации</span></div>${ps}</div></section>` : ''}
-<section class="s g" id="sum"><div class="w"><div class="sk">Резюме</div><h2>Выберите, с чего начать</h2><div class="sums n${V.length}" style="grid-template-columns:repeat(${V.length},1fr)">${sums}</div>
-<div class="vcta" style="margin-top:18px"><p><b>Не уверены, какой вариант нужен?</b> За 20 минут созвона подберём состав первого этапа под ваш объём.${PONLY}</p><div class="bb">${bk()}</div></div></div></section>
-${promoSec}
-<section class="s" id="calc"><div class="w"><div class="sk">Калькулятор выгоды</div><h2>Сколько сэкономит автоматизация и когда окупится</h2><p style="margin:-10px 0 18px">Подвигайте ползунки или впишите свои цифры и выберите вариант: калькулятор покажет, сколько часов и денег уходит на ручную работу сейчас, сколько сэкономит вариант и когда окупится. Расчёт ориентировочный, на созвоне уточним.</p>${W.html}</div></section>
-<section class="s g" id="var"><div class="w"><div class="sk">Варианты и этапы</div><h2>Каждый этап со своей оплатой и приёмкой</h2><div class="tabs" role="tablist">${tabs}</div>${vps}</div></section>
-${demoSec}
-<section class="s g" id="cmp"><div class="w"><div class="sk">Сравнение</div><h2>Чем отличаются варианты</h2><div class="tw"><table class="cmp"><thead>${cmpHead}</thead><tbody>${cmpRows}</tbody></table></div></div></section>
-<section class="s" id="cond"><div class="w"><div class="sk">Условия</div><h2>Как работаем</h2><div class="conds">${conds}</div></div></section>
-<section class="fin" id="next"><div class="w"><div class="k">Следующий шаг</div><h2>Начните с одного этапа и проверьте результат</h2><div class="steps">${nxt}</div>
-<div class="acts">${bk('o', '')}${demo ? `<a class="b wh" href="${e(demo)}" target="_blank" rel="noopener">Открыть демо</a>` : ''}</div>
-<p class="ponly" style="margin:14px 0 0;color:#fff;font-size:16px"><b>Записаться на созвон:</b> Telegram <a href="${BK_TG}" style="color:#fff">t.me/ActivProfiStudio_Bot</a> · Макс <a href="${BK_MAX}" style="color:#fff">max.ru/id2543190654_5_bot</a></p>
-<p class="noprint" style="margin:14px 0 0;color:#D7F1F3">Кнопки открывают онлайн-запись в нашем боте: выберите свободное время, подтверждение придёт сразу.</p>
-<p style="margin:16px 0 0;color:#D7F1F3">Удобнее письмом? Просто ответьте на письмо, в котором пришло это КП, и напишите удобное время для созвона.${promo ? ` Не забудьте назвать промокод <b style="color:#fff">${PROMO.code}</b>: скидка ${PROMO.pct}% при подписании договора до ${PROMO.until}.` : ''}</p>
-<div class="fsig"><b>${e(author)}</b>АктивПрофи · автоматизация бизнеса и ИИ · <a href="${SITE}" style="color:#fff">activprofistudio.ru</a></div></div></section>
-<footer>АктивПрофи · activprofistudio.ru</footer>
-<script>
-const $$=s=>[...document.querySelectorAll(s)];
-function showV(n){$$('.tab').forEach(t=>t.classList.toggle('on',t.dataset.v==n));$$('.vpanel').forEach(p=>p.classList.toggle('on',p.dataset.v==n))}
-$$('.tab').forEach(t=>t.onclick=()=>showV(t.dataset.v));$$('[data-goto]').forEach(a=>a.addEventListener('click',()=>showV(a.dataset.goto)));
-window.addEventListener('beforeprint',()=>$$('details.stg').forEach(d=>d.open=true));
-${W.js}
-</script></body></html>`;
+  const D = kpDesign.cleanDesign(page.design);
+  return kpRender.render({page, V, promo, demo, meta, A: assets(), D, company: companyLabel(meta.client)});
 }
 
 // ---------- PDF ----------
@@ -476,29 +417,36 @@ function htmlToPdf(html, options = {}) {
 }
 
 // Запасной PDF без браузера: те же разделы текстом (шрифт DejaVu через renderBlocksPdf).
+// Запасной PDF без браузера: те же разделы текстом (шрифт DejaVu через renderBlocksPdf).
 function pageBlocks(pageRaw, document, meta = {}) {
   const page = cleanPage(pageRaw, (document.variants || []).length);
   const blocks = [];
   const add = (value, size = 11, gap = 4) => { if (String(value || '').trim()) blocks.push({text: String(value), size, gap}); };
   add('КОММЕРЧЕСКОЕ ПРЕДЛОЖЕНИЕ · АктивПрофи', 10);
-  add(page.title, 20, 8);
-  add(page.sub, 12, 8);
-  if (page.pains.length) { add('Что перестанет отнимать время', 15, 6); for (const p of page.pains) add('Сейчас: ' + p.now + ' → После: ' + p.after, 10, 4); }
-  add('Выберите, с чего начать', 15, 6);
+  add(page.cover.title, 20, 8);
+  add(page.cover.sub, 12, 8);
+  add(page.problems.title, 15, 6);
+  for (const p of page.problems.items) add(p.pain + ' → ' + p.solution + (p.gain ? ' → ' + p.gain : ''), 10, 4);
+  if (page.blocks.includes('solution')) { add(page.solution.title, 15, 6); for (const p of page.solution.points) add(p.title + ': ' + p.text, 10, 3); }
+  if (page.blocks.includes('benefits')) { add(page.benefits.title, 15, 6); for (const b of page.benefits.items) add(b.value + ' — ' + b.label, 10, 3); }
+  add(page.heads.variants.title, 15, 6);
   (document.variants || []).forEach((form, i) => {
     const v = page.variants[i];
     const prices = variantPrices(form);
-    add('Вариант ' + (i + 1) + ' · ' + form.name + (v.recommended ? ' (рекомендуем)' : '') + ' — ' + from(prices.subtotal), 12, 4);
+    add('Вариант ' + (i + 1) + ' · ' + form.name + (v.recommended ? ' (' + page.recLabel.toLowerCase() + ')' : '') + ' — ' + kpRender.from(prices.subtotal), 12, 4);
     add(v.benefit + '. ' + v.composition, 10, 4);
     const sp = stagePrices(prices.subtotal, v.stages);
     v.stages.forEach((s, j) => {
-      add('Этап ' + (j + 1) + '. ' + s.title + ' — ' + from(sp[j]) + (s.when ? ', ' + s.when : ''), 11, 3);
-      add('Что экономите: ' + s.saves, 9, 2); add('Какую проблему убирает: ' + s.problem, 9, 2); add('Что делаем: ' + s.does, 9, 2); add('Что принимаете: ' + s.accepts, 9, 6);
+      add('Этап ' + (j + 1) + '. ' + s.title + ' — ' + kpRender.from(sp[j]) + (s.when ? ', ' + s.when : ''), 11, 3);
+      add('Что делаем: ' + s.does, 9, 2); add('Что это даёт: ' + s.saves, 9, 2); add('Как принимаем: ' + s.accepts, 9, 6);
     });
   });
-  add('Условия: каждый этап оплачивается перед стартом, следующий этап — после вашей приёмки. Цены «от», оценка предварительная.', 10, 6);
+  add(page.terms.title, 15, 6);
+  add('Каждый этап оплачивается перед стартом, следующий — после вашей приёмки. Цены «от», оценка предварительная.', 10, 4);
+  if (page.terms.monthly) add('Ежемесячные расходы: ' + page.terms.monthly, 10, 4);
   if (meta.demo) add('Демо (прототип, а не готовый продукт): ' + meta.demo, 10, 4);
-  add('Записаться на созвон: Telegram t.me/ActivProfiStudio_Bot · Макс max.ru/id2543190654_5_bot', 10, 4);
+  add(page.cta.headline + '. ' + page.cta.text, 11, 4);
+  add('Telegram t.me/ActivProfiStudio_Bot · Макс max.ru/id2543190654_5_bot · или ответьте на письмо с этим предложением', 10, 4);
   add((text(meta.author, 80) || 'Ксения Симанихина') + ', АктивПрофи · activprofistudio.ru', 10, 4);
   return blocks;
 }
@@ -510,4 +458,4 @@ function calcIssues(raw, count = 1) {
   return warnings;
 }
 
-module.exports = {calcIssues, cleanPage, cleanCalc, renderPage, htmlToPdf, chromePath, pageBlocks, suggestDemo, cleanDemo, stagePrices, variantPrices, DEMOS, PROMO, DEFAULT_CALC, _text: text};
+module.exports = {calcIssues, cleanBlocks, cleanCta, bannedTitle, BLOCKS, REQUIRED_BLOCKS, BANNED_TITLES, CTA_TYPES, PLACEMENTS, cleanPage, cleanCalc, renderPage, htmlToPdf, chromePath, pageBlocks, suggestDemo, cleanDemo, stagePrices, variantPrices, DEMOS, PROMO, DEFAULT_CALC, _text: text};

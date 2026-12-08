@@ -69,13 +69,27 @@ function modelAnswer(overrides = {}) {
   };
 }
 
+const CALC_ANSWER = {title: 'Посчитайте свои часы', lead: 'Подставьте цифры студии.', caption: 'В примере — типичная студия.', groups: [{title: 'Ручная работа сейчас', fields: [{key: 'q1', label: 'Записей в неделю', min: 0, max: 300, step: 5, value: 60}, {key: 'm1', label: 'Минут на запись', min: 0, max: 30, step: 1, value: 7}, {key: 'r', label: 'Ставка часа, ₽', min: 150, max: 1500, step: 50, value: 400}]}], hours: [{qty: 'q1', minutes: 'm1', perWeek: true}], rate: 'r', losses: [], variants: [{auto: 0.5, recover: [], run: 0}], assumptions: []};
+const PAGE_PARTS = {
+  brief: {brief: {niche: 'учебный центр охраны труда', audience: 'директор центра', decisionMaker: 'директор', size: '40 групп в месяц', pains: ['ошибки в СНИЛС'], gains: ['контроль'], valueDriver: 'risk', tone: 'строгий'},
+    design: {style: 'corporate', layout: 'split', fonts: 'pt', cards: 'sharp', icons: 'line', primary: '#1F3A5F', accent: '#C8102E', bg: '#FFFFFF', text: '#1A1A1A', why: 'Официальная ниша'},
+    blocks: ['problems', 'solution', 'benefits', 'variants', 'calc', 'stages', 'compare', 'faq', 'terms', 'next'], calcUseful: true,
+    cta: {type: 'audit', headline: 'Проверим ваш процесс выдачи удостоверений', text: 'За 30 минут разберём путь заявки.', button: 'Записаться на аудит', secondary: 'Спросить в Макс', placement: ['after-problems', 'after-variants']}},
+  story: {cover: {kicker: 'Для учебного центра', title: 'Заявки компаний без ошибок в СНИЛС', sub: 'Автоматизация для учебного центра', weeks: 'от 2', weeksLabel: 'недели до первых заявок'},
+    problems: {title: 'Где сейчас теряются часы', lead: 'Типичная неделя администратора.', items: [{icon: 'doc', pain: 'Заявки теряются в почте', solution: 'Каждая заявка в одном списке', gain: 'Ни одной потерянной'}, {icon: 'alert', pain: 'Ошибки в СНИЛС всплывают в удостоверении', solution: 'Проверка формата сразу', gain: 'Без перевыпуска'}, {icon: 'calendar', pain: 'Расписание в голове администратора', solution: 'Свободные места видны сразу', gain: 'Меньше звонков'}, {icon: 'money', pain: 'Оплаты сверяются вручную', solution: 'Оплата видна в карточке', gain: 'Контроль денег'}]},
+    solution: {title: 'Как устроено', lead: 'Одна система.', points: [{icon: 'bot', title: 'Бот для компаний', text: 'Принимает заявки'}]},
+    benefits: {title: 'Что получит директор', lead: '', items: [{icon: 'clock', value: '−2 часа в день', label: 'на сверке'}]}},
+  offer: {variants: {title: 'Три пути к порядку в заявках', lead: '', recLabel: 'Советуем', items: [{benefit: 'Запись без переписки', composition: 'Бот записи и напоминания', head: 'Через 2 недели заявки идут сами', scope: 'Один мессенджер', duration: 'от 2 недель', recommended: true}, {benefit: 'Быстро', composition: 'Бот', head: 'Через неделю', scope: '', duration: 'от 1 недели', recommended: false}]},
+    stages: {title: 'Платите за каждый принятый шаг', lead: ''}, compare: {title: 'Разница между путями', lead: '', rows: [{label: 'Запись', cells: ['Бот в Telegram', '—']}]},
+    proof: {title: 'Демо', lead: '', steps: []}, faq: {title: 'Вопросы директора', items: [{q: 'Сколько ждать?', a: 'Две недели.'}]},
+    terms: {title: 'Условия', lead: '', monthly: 'Хостинг по тарифу', separate: 'Перенос истории'}, next: {title: 'Начнём с аудита', lead: '', steps: [{title: 'Аудит 30 минут', text: 'Разберём заявку'}, {title: 'Пришлите форму заявки', text: 'Excel'}, {title: 'Старт', text: 'Неделя 1'}]}},
+  calc: CALC_ANSWER,
+};
+// Содержание страницы v4 в форме, которую собирает агент (для cleanPage).
 const PAGE_ANSWER = {
-  title: 'Запись и напоминания без ручной переписки', sub: 'Автоматизация для контент-студии', weeks: 'от 2',
-  pains: [{now: 'Заявки теряются в чатах', after: 'Каждая заявка в одном списке'}, {now: 'Клиенты забывают о встрече', after: 'Напоминание приходит само'}, {now: 'Расписание в голове администратора', after: 'Свободное время видно сразу'}, {now: 'Оплаты сверяются вручную', after: 'Оплата видна в карточке'}],
-  variants: [{benefit: 'Запись без переписки', composition: 'Бот записи и напоминания', head: 'Через 2 недели клиенты записываются сами', scope: 'Один мессенджер', duration: 'от 2 недель', recommended: true}],
-  compare: [{label: 'Запись', cells: ['Бот в Telegram']}],
-  monthly: 'Хостинг по тарифу', separate: 'Перенос истории', demoSteps: [], next: [{title: 'Созвон 20 минут', text: 'Обсудим запись'}],
-  calc: {caption: 'В примере — типичная студия.', groups: [{title: 'Ручная работа сейчас', fields: [{key: 'q1', label: 'Записей в неделю', min: 0, max: 300, step: 5, value: 60}, {key: 'm1', label: 'Минут на запись', min: 0, max: 30, step: 1, value: 7}, {key: 'r', label: 'Ставка часа, ₽', min: 150, max: 1500, step: 50, value: 400}]}], hours: [{qty: 'q1', minutes: 'm1', perWeek: true}], rate: 'r', losses: [], variants: [{auto: 0.5, recover: [], run: 0}]},
+  v: 4, ...PAGE_PARTS.brief, cover: PAGE_PARTS.story.cover, problems: PAGE_PARTS.story.problems, solution: PAGE_PARTS.story.solution, benefits: PAGE_PARTS.story.benefits,
+  heads: {variants: {title: PAGE_PARTS.offer.variants.title}, stages: PAGE_PARTS.offer.stages, calc: {title: CALC_ANSWER.title, lead: CALC_ANSWER.lead}}, recLabel: 'Советуем',
+  variants: PAGE_PARTS.offer.variants.items.slice(0, 1), compare: PAGE_PARTS.offer.compare, proof: PAGE_PARTS.offer.proof, faq: PAGE_PARTS.offer.faq, terms: PAGE_PARTS.offer.terms, next: PAGE_PARTS.offer.next, calc: CALC_ANSWER,
 };
 const STAGES_ANSWER = {stages: [{title: 'Запись без переписки', share: 60, when: 'неделя 1', saves: 'Часы администратора', problem: 'Потерянные заявки', does: 'Бот записи в Telegram', accepts: 'Тестовая запись проходит'}, {title: 'Напоминания', share: 40, when: 'неделя 2', saves: 'Пропуски', problem: 'Неявки', does: 'Напоминания за сутки', accepts: 'Напоминание пришло'}]};
 
@@ -83,10 +97,15 @@ function mockFetch(answers, calls, pageCalls = []) {
   return async (url, init) => {
     const parsedBody = JSON.parse(init.body);
     const system = parsedBody.messages?.[0]?.text || '';
-    if (system.includes('РЕЖИМ «СТРАНИЦА КП»') || system.includes('пишешь раздел «Варианты и этапы»') || system.includes('РЕЖИМ «КАЛЬКУЛЯТОР ВЫГОДЫ»')) {
+    if (system.includes('редактор продающих коммерческих предложений')) {
       pageCalls.push({url, init, body: parsedBody});
-      const page = mockFetch.page ?? PAGE_ANSWER;
-      const answer = system.includes('РЕЖИМ «КАЛЬКУЛЯТОР ВЫГОДЫ»') ? page.calc : system.includes('РЕЖИМ «СТРАНИЦА КП»') ? page : STAGES_ANSWER;
+      const answer = {titles: [{key: 'terms', title: 'Оплата только за принятый этап'}, {key: 'proof', title: 'Посмотрите бота на телефоне'}]};
+      return {ok: true, status: 200, text: async () => JSON.stringify({result: {alternatives: [{message: {role: 'assistant', text: JSON.stringify(answer)}, status: 'ALTERNATIVE_STATUS_FINAL'}], usage: {inputTextTokens: '900', completionTokens: '100'}, modelVersion: 'test'}})};
+    }
+    if (system.includes('стратег и арт-директор') || system.includes('РЕЖИМ «СТРАНИЦА КП»') || system.includes('пишешь раздел «Варианты и этапы»') || system.includes('РЕЖИМ «КАЛЬКУЛЯТОР ВЫГОДЫ»')) {
+      pageCalls.push({url, init, body: parsedBody});
+      const page = mockFetch.page ?? PAGE_PARTS;
+      const answer = system.includes('РЕЖИМ «КАЛЬКУЛЯТОР ВЫГОДЫ»') ? page.calc : system.includes('стратег и арт-директор') ? page.brief : system.includes('ЭТА ЧАСТЬ: обложка') ? page.story : system.includes('ЭТА ЧАСТЬ: варианты') ? page.offer : STAGES_ANSWER;
       return {ok: true, status: 200, text: async () => JSON.stringify({result: {alternatives: [{message: {role: 'assistant', text: JSON.stringify(answer)}, status: 'ALTERNATIVE_STATUS_FINAL'}], usage: {inputTextTokens: '9000', completionTokens: '1500'}, modelVersion: 'test'}})};
     }
     calls.push({url, init, body: parsedBody});
@@ -313,17 +332,17 @@ test('записка: другие ключи и пустая записка', (
 
 // ---------- окно «Собрать КП»: выбор продуктов, комментарий, расшифровка, файлы, правки ----------
 
-function listen(answers, calls) {
-  return mockFetch(answers, calls);
+function listen(answers, calls, pageCalls) {
+  return mockFetch(answers, calls, pageCalls);
 }
 
-async function boot(answers, calls) {
+async function boot(answers, calls, pageCalls = []) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-kp-agent2-'));
   const app = await start({
     host: '127.0.0.1', port: 0, databasePath: path.join(dir, 'crm.sqlite'),
     seedDemo: true, seedPassword: 'demo-pass-1', adminLogin: 'admin', adminPassword: 'admin-pass-1', adminName: 'Ксения',
     sessionDays: 2, cookieSecure: false, telegramMock: true, telegramPoll: false, telegramBotToken: '',
-    ycApiKey: 'test-key-not-real', ycFolderId: 'folder-test', ycModel: 'yandexgpt/latest', ycFetch: listen(answers, calls),
+    ycApiKey: 'test-key-not-real', ycFolderId: 'folder-test', ycModel: 'yandexgpt/latest', ycFetch: listen(answers, calls, pageCalls),
   });
   return app;
 }
@@ -531,6 +550,7 @@ test('числа менеджера: 70 000, 90к, 12,5 тыс', () => {
 
 // ---------- v3: страница КП (содержание агента + вёрстка CRM) ----------
 const kpPage = require('./kp-page.cjs');
+const kpDesign = require('./kp-design.cjs');
 
 function pageDocument(result) {
   return {...result.form, variants: result.form.variants.map(v => ({name: v.name, duration: v.duration, discount: v.discount, fromPrice: true,
@@ -540,11 +560,12 @@ function pageDocument(result) {
 test('страница КП: проверка разделов, калькулятор, цены этапов из суммы варианта', () => {
   const warnings = [];
   const raw = {...PAGE_ANSWER,
-    pains: [...PAGE_ANSWER.pains, {now: 'Сейчас: звонит +7 (999) 123-45-67 вручную', after: 'После: бот'}, {now: 'лишняя', after: 'лишняя'}],
+    problems: {...PAGE_ANSWER.problems, items: [...PAGE_ANSWER.problems.items, {pain: 'Сейчас: звонит вручную', solution: 'После: бот'}, {pain: 'лишняя', solution: 'лишняя'}]},
     variants: [{...PAGE_ANSWER.variants[0], recommended: false, stages: STAGES_ANSWER.stages}, {benefit: 'Второй', composition: 'CRM', head: 'Шапка', scope: '', duration: 'от 3 недель', recommended: false, stages: [{title: 'Один', share: 100, when: '', saves: '', problem: '', does: '<b>CRM</b>', accepts: ''}]}],
     calc: {...PAGE_ANSWER.calc, variants: [{auto: 5, recover: [], run: 265000}]}};
   const page = kpPage.cleanPage(raw, 2, warnings);
-  assert.equal(page.pains.length, 4, 'задач не больше четырёх');
+  assert.equal(page.problems.items.length, 4, 'болей не больше четырёх');
+  assert.ok(!page.problems.items.some(item => /^(Сейчас|После)/.test(item.pain + item.solution)), 'префиксы «Сейчас:» убраны');
   assert.equal(page.variants.length, 2);
   assert.equal(page.variants.filter(v => v.recommended).length, 1, 'ровно один рекомендуемый');
   assert.ok(page.calc.variants.length === 2, 'параметры калькулятора на каждый вариант');
@@ -581,11 +602,16 @@ test('страница КП: проверка разделов, калькуля
 
 test('страница КП: рендер — все разделы, промокод, цены, без чужих телефонов, демо только если есть', () => {
   const page = kpPage.cleanPage({...PAGE_ANSWER, variants: [{...PAGE_ANSWER.variants[0], stages: STAGES_ANSWER.stages}],
-    pains: [{now: 'Клиент звонит на +7 999 123-45-67', after: 'Запись в боте'}, ...PAGE_ANSWER.pains.slice(1)]}, 1);
+    problems: {...PAGE_ANSWER.problems, items: [{pain: 'Клиент звонит на +7 999 123-45-67', solution: 'Запись в боте', gain: ''}, ...PAGE_ANSWER.problems.items.slice(1)]}}, 1);
   const document = {variants: [{name: 'Бот', duration: 'от 2 недель', discount: 10, fromPrice: true, lines: [{serviceId: 'P01', name: 'P01', qty: 1, price: 65000}]}]};
   const meta = {client: {name: 'Тест', company: 'Учебный центр'}, author: 'Ксения Симанихина', date: '08.12.2026', today: '2026-12-08', version: 'v1', demo: ''};
   const html = kpPage.renderPage(page, document, meta);
-  for (const id of ['top', 'sum', 'calc', 'var', 'cmp']) assert.match(html, new RegExp('id="' + id + '"'), 'раздел ' + id);
+  for (const id of ['top', 'problems', 'solution', 'benefits', 'variants', 'calc', 'stages', 'faq', 'terms', 'next']) assert.match(html, new RegExp('id="' + id + '"'), 'раздел ' + id);
+  assert.doesNotMatch(html, /id="compare"/, 'сравнение скрыто при одном варианте');
+  assert.match(html, /Записаться на аудит/, 'CTA агента');
+  assert.match(html, /name="kp-design" content="corporate split pt sharp line"/);
+  assert.match(html, /@font-face/);
+  assert.doesNotMatch(html, /fonts\.googleapis|<link[^>]+stylesheet/, 'шрифты встроены');
   assert.match(html, /AKTIV10/);
   assert.match(html, /КОММЕРЧЕСКОЕ ПРЕДЛОЖЕНИЕ|Коммерческое предложение/i);
   assert.match(html, /от 65 тыс/);
@@ -593,19 +619,19 @@ test('страница КП: рендер — все разделы, промо�
   assert.match(html, /Ксения Симанихина/);
   assert.match(html, /t\.me\/ActivProfiStudio_Bot/);
   assert.doesNotMatch(html, /123-45-67/);
-  assert.doesNotMatch(html, /id="demo"/, 'без демо раздел скрыт');
+  assert.doesNotMatch(html, /id="proof"/, 'без демо раздел скрыт');
   assert.doesNotMatch(html, /<script[^>]*src=/, 'всё встроено, без внешних скриптов');
   const withDemo = kpPage.renderPage(page, document, {...meta, demo: 'https://3282e845-f18b-4d28-8a84-9123ffc7c054.selstorage.ru/KP/demo-uchebny-centr.html'});
-  assert.match(withDemo, /id="demo"/);
+  assert.match(withDemo, /id="proof"/);
   assert.match(withDemo, /demo-uchebny-centr\.html/);
   // После промокода (2027) скидки нет
   const late = kpPage.renderPage(page, document, {...meta, today: '2027-01-02'});
   assert.doesNotMatch(late, /58,5 тыс/);
 });
 
-test('агент v3: страница КП, «Быстрый старт», HTML и PDF без сохранения, версия КП с HTML и PDF', async () => {
-  const calls = []; const answers = [];
-  const app = await boot(answers, calls);
+test('агент v4: бриф аудитории, страница КП, «Быстрый старт», HTML и PDF без сохранения, версия КП с HTML и PDF', async () => {
+  const calls = []; const answers = []; const pageCalls = [];
+  const app = await boot(answers, calls, pageCalls);
   const before = process.env.KP_PDF_CHROME;
   process.env.KP_PDF_CHROME = '/nonexistent/chrome';
   try {
@@ -617,7 +643,17 @@ test('агент v3: страница КП, «Быстрый старт», HTML 
     assert.match(result.draft.variants[1].name, /Быстрый старт/);
     assert.deepEqual(result.draft.variants[1].lines.map(item => item.code), ['P01']);
     assert.match(result.note, /Быстрый старт/);
-    assert.ok(result.page && result.page.pains.length && result.page.calc.groups.length, 'есть содержание страницы');
+    assert.ok(result.page && result.page.v === 4 && result.page.problems.items.length && result.page.calc.groups.length, 'есть содержание страницы');
+    assert.equal(result.page.design.style, 'corporate');
+    assert.equal(result.page.cta.type, 'audit');
+    assert.equal(result.page.terms.title, 'Оплата только за принятый этап', 'общий заголовок «Условия» переписан отдельным запросом');
+    assert.match(result.note, /Оформление страницы: строгий корпоративный|Оформление страницы/);
+    assert.match(result.note, /Записаться на аудит/);
+    const kinds = pageCalls.map(item => item.body.messages[0].text).map(t => t.includes('редактор продающих') ? 'titles' : t.includes('стратег и арт-директор') ? 'brief' : t.includes('ЭТА ЧАСТЬ: обложка') ? 'story' : t.includes('ЭТА ЧАСТЬ: варианты') ? 'offer' : t.includes('КАЛЬКУЛЯТОР') ? 'calc' : 'stages');
+    assert.equal(kinds[0], 'brief', 'сначала бриф аудитории');
+    assert.deepEqual([...new Set(kinds)].sort(), ['brief', 'calc', 'offer', 'stages', 'story', 'titles']);
+    assert.match(pageCalls[1].body.messages[1].text, /БРИФ АУДИТОРИИ[\s\S]*учебный центр охраны труда/, 'бриф уходит в запросы текстов');
+    assert.match(pageCalls[0].body.messages[0].text, /только уровень качества и конкретики/i);
     assert.equal(result.page.variants.length, 2);
     const document = pageDocument(result);
     const body = {clientId: '4', document, page: result.page, demo: ''};
@@ -650,8 +686,80 @@ test('агент v3: страница КП, «Быстрый старт», HTML 
     const regen = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01'}, {code: 'P04'}], edits: 'Сделай стиль официальнее', previous: result.draft, previousPage: result.page})).result;
     assert.ok(regen.page);
     assert.ok(calls.length > pageCallsBefore);
+    // Пожелания по стилю без правок: перегенерация по стилю, пожелание уходит в бриф
+    answers.push(modelAnswer({variants: [{name: 'Бот и CRM', promo: true, lines: [{code: 'P01'}, {code: 'P04'}]}]}));
+    const briefsBefore = pageCalls.length;
+    const styled = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01'}, {code: 'P04'}], style: 'зелёный цвет; CTA — бесплатный аудит', previous: regen.draft, previousPage: regen.page})).result;
+    assert.ok(styled.page);
+    const briefCall = pageCalls.slice(briefsBefore).find(item => item.body.messages[0].text.includes('стратег и арт-директор'));
+    assert.match(briefCall.body.messages[1].text, /ПОЖЕЛАНИЯ МЕНЕДЖЕРА ПО СТИЛЮ[\s\S]*зелёный цвет/);
+    assert.match(briefCall.body.messages[1].text, /ПРЕДЫДУЩИЙ БРИФ И ОФОРМЛЕНИЕ/);
   } finally {
     if (before === undefined) delete process.env.KP_PDF_CHROME; else process.env.KP_PDF_CHROME = before;
     await app.close();
   }
+});
+
+test('тема страницы: палитра проверяется на контраст WCAG AA и исправляется', () => {
+  const fixes = [];
+  const bad = kpDesign.cleanDesign({style: 'bright', layout: 'poster', fonts: 'unbounded', cards: 'rounded', icons: 'solid', primary: '#FFFF66', accent: '#FFFFAA', bg: '#888888', text: '#999999'}, fixes);
+  assert.ok(fixes.length >= 1, 'CRM сообщает об исправлениях');
+  const report = kpDesign.contrastReport(bad);
+  for (const item of report) assert.ok(item.ratio >= 4.5, item.name + ' контраст ' + item.ratio);
+  assert.ok(kpDesign.contrast(bad.vars.text, bad.vars.bg) >= 7, 'основной текст ≥ 7:1');
+  // Мусор вместо цветов и названий → тема по умолчанию стиля
+  const junk = kpDesign.cleanDesign({style: 'nope', layout: 'x', fonts: 'Comic Sans', primary: 'red', accent: 'javascript:1', bg: '', text: '#12'}, []);
+  assert.ok(kpDesign.STYLES[junk.style] && kpDesign.LAYOUTS[junk.layout] && kpDesign.FONTS[junk.fonts]);
+  assert.match(junk.palette.primary, /^#[0-9A-F]{6}$/i);
+  for (const style of Object.keys(kpDesign.STYLES)) {
+    const d = kpDesign.cleanDesign({style}, []);
+    for (const item of kpDesign.contrastReport(d)) assert.ok(item.ratio >= 4.5, style + ' ' + item.name + ' ' + item.ratio);
+  }
+  // Шрифты только из встроенного набора с кириллицей
+  for (const id of Object.keys(kpDesign.FONTS)) assert.match(kpDesign.fontCss(id).css, /@font-face[\s\S]*data:font\/woff2;base64,/);
+});
+
+test('страница КП: обязательные блоки, порядок «боль → решение → выгода», заголовки эталонов заменяются, CTA', () => {
+  const w = [];
+  const blocks = kpPage.cleanBlocks(['faq', 'benefits', 'variants', 'solution', 'unknown', 'faq'], w);
+  for (const type of kpPage.REQUIRED_BLOCKS) assert.ok(blocks.includes(type), 'обязательный блок ' + type);
+  assert.ok(blocks.indexOf('problems') < blocks.indexOf('solution') && blocks.indexOf('solution') < blocks.indexOf('benefits'), 'цепочка боль → решение → выгода');
+  assert.deepEqual(blocks.slice(-2), ['terms', 'next']);
+  assert.equal(new Set(blocks).size, blocks.length, 'без повторов');
+  assert.ok(kpPage.bannedTitle('Что перестанет отнимать время'));
+  assert.ok(kpPage.bannedTitle('Выберите, с чего начать'));
+  assert.ok(kpPage.bannedTitle('Каждый этап со своей оплатой и приёмкой'));
+  assert.ok(!kpPage.bannedTitle('Где сейчас теряются часы'));
+  const w2 = [];
+  const page = kpPage.cleanPage({...PAGE_ANSWER, problems: {...PAGE_ANSWER.problems, title: 'Что перестанет отнимать время'}, heads: {...PAGE_ANSWER.heads, variants: {title: 'Выберите, с чего начать'}}}, 1, w2);
+  assert.notEqual(page.problems.title, 'Что перестанет отнимать время');
+  assert.notEqual(page.heads.variants.title, 'Выберите, с чего начать');
+  const cta = kpPage.cleanCta({type: 'hack', button: '', placement: ['after-problems', 'nowhere', 'after-problems']}, []);
+  assert.equal(cta.type, 'call');
+  assert.ok(cta.button.length > 3);
+  assert.deepEqual(cta.placement, ['after-problems']);
+  // Калькулятор не нужен этой нише — блок убран
+  const noCalc = kpPage.cleanPage({...PAGE_ANSWER, calcUseful: false}, 1, []);
+  assert.ok(!noCalc.blocks.includes('calc') && noCalc.calc === null);
+  // Страница v3 (сохранённая ранее) открывается в новой форме
+  const old = kpPage.cleanPage({title: 'Старое КП', sub: 'x', weeks: 'от 2', pains: [{now: 'a', after: 'b'}], variants: [{benefit: 'b', stages: []}], next: [{title: 'Созвон', text: 't'}]}, 1, []);
+  assert.equal(old.cover.title, 'Старое КП');
+  assert.equal(old.problems.items.length, 1);
+});
+
+test('страница КП: разные раскладки и стили дают разную вёрстку', () => {
+  const document = {variants: [{name: 'Бот', duration: 'от 2 недель', discount: 10, fromPrice: true, lines: [{serviceId: 'P01', name: 'P01', qty: 1, price: 65000}]}, {name: 'CRM', duration: 'от 4 недель', discount: 10, fromPrice: true, lines: [{serviceId: 'P04', name: 'P04', qty: 1, price: 200000}]}]};
+  const meta = {client: {name: 'Тест', company: 'Клиент'}, author: 'Ксения Симанихина', date: '08.12.2026', today: '2026-12-08', version: 'v1', demo: ''};
+  const variants = PAGE_PARTS.offer.variants.items.map(item => ({...item, stages: STAGES_ANSWER.stages}));
+  const html = {};
+  for (const [style, layout, fonts] of [['corporate', 'split', 'pt'], ['bright', 'poster', 'unbounded'], ['premium', 'editorial', 'playfair'], ['warm', 'cards', 'comfortaa']]) {
+    const page = kpPage.cleanPage({...PAGE_ANSWER, variants, design: {style, layout, fonts}}, 2, []);
+    html[layout] = kpPage.renderPage(page, document, meta);
+    assert.match(html[layout], new RegExp('<body class="l-' + layout + ' s-' + style), 'раскладка ' + layout);
+    assert.match(html[layout], new RegExp('name="kp-design" content="' + style + ' ' + layout + ' ' + fonts));
+    assert.match(html[layout], /id="compare"/);
+    assert.match(html[layout], /AKTIV10/);
+  }
+  const sizes = new Set(Object.values(html).map(item => item.replace(/@font-face[^}]+}/g, '').length));
+  assert.equal(sizes.size, 4, 'вёрстка разная');
 });

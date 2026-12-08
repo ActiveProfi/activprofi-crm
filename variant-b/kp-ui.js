@@ -190,10 +190,11 @@ async function kpBuild(id) {
   const inputsHtml = agentOn ? `<section class="kp-sec"><h3>2. Комментарий менеджера</h3><textarea id="kp-in-comment" maxlength="3000" disabled placeholder="Что вы узнали о клиенте и его аудитории, на что сделать акцент в КП. Можно назвать цену: «договорились на 70 000»."></textarea><p class="hint" id="kp-in-comment-hint"></p></section>
     <section class="kp-sec"><h3>3. Расшифровка видеовстречи с клиентом и саммари</h3><textarea id="kp-in-meeting" disabled placeholder="Вставьте текст расшифровки и саммари встречи с клиентом"></textarea><p class="hint" id="kp-in-meeting-hint"></p></section>
     ${fileSection('presale', 4, 'Файл от пресейла')}${fileSection('tz', 5, 'Файл с ТЗ от разработчика')}
+    <section class="kp-sec"><h3>Пожелания по стилю <span class="hint">(не обязательно)</span></h3><textarea id="kp-style" maxlength="600" rows="2" placeholder="Например: строже, без ярких цветов; зелёный цвет; CTA — бесплатный аудит. Пусто — агент сам подберёт дизайн и призыв под аудиторию клиента."></textarea></section>
     <section class="kp-agent"><div class="actions"><button type="button" class="btn primary" id="kp-agent-btn">Собрать КП агентом</button></div><p class="hint">ИИ-агент «КП-мастер» (YandexGPT) построит варианты вокруг выбранных продуктов. Файлы и расшифровка не обязательны: хватит выбора и комментария. Ничего не сохраняется как версия КП и не отправляется клиенту: проверьте, поправьте и нажмите «Сохранить версию» сами.</p><p class="kp-agent-status" id="kp-agent-status" hidden></p>
-    <div class="kp-page-box" id="kp-page-box" hidden><h3>Страница КП для клиента</h3><p class="hint">Интерактивное КП в стиле студии: обложка, задачи, варианты, калькулятор выгоды, этапы, сравнение, условия. Цены берутся из формы выше.</p><label class="field">Ссылка на демо<input type="url" id="kp-demo" placeholder="https://… (пусто — раздел демо не показывается)"></label><p class="hint" id="kp-demo-hint"></p><div class="actions"><button type="button" class="btn primary" id="kp-open-page">Открыть КП</button><button type="button" class="btn" id="kp-pdf-page">Скачать PDF</button></div><p class="hint" id="kp-page-status"></p></div>
+    <div class="kp-page-box" id="kp-page-box" hidden><h3>Страница КП для клиента</h3><p class="hint">Интерактивное КП под аудиторию клиента: агент сам выбирает оформление (цвета, шрифты, раскладку), блоки «боль → решение → выгода» и призыв к действию. Цены берутся из формы выше.</p><label class="field">Ссылка на демо<input type="url" id="kp-demo" placeholder="https://… (пусто — раздел демо не показывается)"></label><p class="hint" id="kp-demo-hint"></p><div class="actions"><button type="button" class="btn primary" id="kp-open-page">Открыть КП</button><button type="button" class="btn" id="kp-pdf-page">Скачать PDF</button></div><p class="hint" id="kp-page-status"></p></div>
     <div class="kp-agent-note" id="kp-agent-note" hidden></div></section>` : '';
-  const regenHtml = agentOn ? `<section class="kp-sec kp-regen kp-agent" id="kp-regen" hidden><h3>Правки к черновику</h3><textarea id="kp-edits" maxlength="2000" placeholder="Например: поменяй цену на 70 000; сделай стиль официальнее; убери ассистента"></textarea><div class="actions"><button type="button" class="btn" id="kp-regen-btn">Перегенерировать</button></div><p class="kp-agent-status" id="kp-regen-status" hidden></p></section>` : '';
+  const regenHtml = agentOn ? `<section class="kp-sec kp-regen kp-agent" id="kp-regen" hidden><h3>Правки к черновику</h3><textarea id="kp-edits" maxlength="2000" placeholder="Например: поменяй цену на 70 000; сделай строже; зелёный цвет; CTA — бесплатный аудит; убери ассистента"></textarea><div class="actions"><button type="button" class="btn" id="kp-regen-btn">Перегенерировать</button></div><p class="kp-agent-status" id="kp-regen-status" hidden></p></section>` : '';
   modal('Собрать КП', `${KP_STYLE}<div id="kp-editor" data-client-id="${esc(client.id)}"><section class="kp-sec"><h3>1. Что делаем</h3><p class="hint">Отметьте один или несколько основных продуктов. В поле цены стоит ориентир «от» — оставьте его или укажите свою сумму. Итого — сумма цен менеджера. Доп. опции и другие позиции прайса — в свёрнутом списке ниже.</p>${kpVariantBlock(0)}</section>${inputsHtml}<details class="kp-extra"><summary>Текст КП, срок, варианты и предпросмотр</summary><div class="kp-extra-body">${extras}</div></details>${regenHtml}</div>`, 'Сохранить версию', async () => {
     const documentKp = kpReadForm();
     if (!documentKp.variants.length) throw Error('Выберите хотя бы одну услугу и укажите цену');
@@ -341,7 +342,8 @@ async function kpRunAgent(client, root, regen) {
   const note = root.querySelector('#kp-agent-note');
   if (!button || button.disabled) return;
   const edits = regen ? root.querySelector('#kp-edits').value.trim() : '';
-  if (regen && !edits) { status.hidden = false; status.textContent = 'Напишите, что поменять: например, «поменяй цену на 70 000» или «сделай стиль официальнее».'; return; }
+  const style = root.querySelector('#kp-style')?.value.trim() || '';
+  if (regen && !edits && !style) { status.hidden = false; status.textContent = 'Напишите, что поменять: например, «поменяй цену на 70 000» или «сделай стиль официальнее».'; return; }
   if (regen && !root._kpDraft) { status.hidden = false; status.textContent = 'Сначала соберите черновик кнопкой «Собрать КП агентом».'; return; }
   if (!regen && root._kpDraft && !window.confirm('Черновик уже собран. Собрать заново с нуля? Ваши правки в форме заменятся.')) return;
   if (root.dataset.inputsLoaded !== '1') { toast('Подождите секунду: загружаются данные сделки'); return; }
@@ -353,6 +355,7 @@ async function kpRunAgent(client, root, regen) {
     if (!kpCatalogue.length) await loadKp();
     await kpSaveInputs(client, root, false);
     const body = {clientId: client.id, selected: kpSelected(root)};
+    if (style) body.style = style;
     if (regen) {
       const value = name => root.querySelector('[name=' + name + ']')?.value.trim() || '';
       body.edits = edits;
