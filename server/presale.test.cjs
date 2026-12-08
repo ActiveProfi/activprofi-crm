@@ -1,0 +1,407 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const net = require('node:net');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const {openDatabase, migrate} = require('./db.cjs');
+const {createAdmin} = require('./bootstrap.cjs');
+const store = require('./store.cjs');
+const {hashPassword} = require('./passwords.cjs');
+const {M, Access} = require('./models.cjs');
+const {start} = require('./app.cjs');
+const presale = require('./presale.cjs');
+const lists = require('./presale-checklists.cjs');
+const {parseMessage, stripQuote} = require('./imap.cjs');
+
+// Только вымышленные телефоны и адреса из зоны example.test.
+function baseDb() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-presale-'));
+  const databasePath = path.join(dir, 'crm.sqlite');
+  const db = openDatabase(databasePath);
+  migrate(db);
+  createAdmin(db, {adminLogin: 'admin', adminPassword: 'admin-pass-1', adminName: 'Админ'});
+  const state = store.load(db);
+  state.users.push({id: 'sales', name: 'Елена', role: 'sales', active: true, login: 'elena'});
+  state.users.push({id: 'ps', name: 'Пётр', role: 'presale', active: true, login: 'petr'});
+  state.users.push({id: 'ps2', name: 'Глеб', role: 'presale', active: true, login: 'gleb'});
+  state.users.push({id: 'dev', name: 'Денис', role: 'developer', active: true, login: 'denis'});
+  const pipe = state.pipelines[0];
+  state.clients.push({id: 'anna', name: 'Анна Тестова', company: 'Альфа', phone: '+70000000001', email: 'anna@example.test', ownerId: 'sales', project: '', pipelineId: pipe.id, stageId: pipe.stages[0].id, amount: 250000, kpLink: 'https://kp.example.test/1', notes: ['Елена · 2026-12-01: перезвонить на +7 000 000-00-01 после обеда'], inLeadBase: false, clientTask: 'Бот для записи на пробное занятие'});
+  state.clients.push({id: 'olga', name: 'Ольга', company: 'Вектор', phone: '+70000000002', email: 'olga@example.test', ownerId: 'sales', project: '', pipelineId: pipe.id, stageId: pipe.stages[0].id, amount: 1000, notes: [], inLeadBase: false});
+  store.save(db, state, {passwords: {sales: hashPassword('elena-pass-1'), ps: hashPassword('petr-pass-1'), ps2: hashPassword('gleb-pass-1'), dev: hashPassword('denis-pass-1')}});
+  db.close();
+  return {dir, databasePath};
+}
+
+function request(port, method, pathname, {body, cookie} = {}) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    const req = http.request({hostname: '127.0.0.1', port, path: pathname, method, headers: {'Content-Type': 'application/json', 'X-Requested-With': 'ActivProfi', ...(cookie ? {Cookie: cookie} : {}), ...(data ? {'Content-Length': data.length} : {})}}, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let json; try { json = JSON.parse(text); } catch { json = {raw: text}; }
+        resolve({status: res.statusCode, json, cookie: res.headers['set-cookie']});
+      });
+    });
+    req.on('error', reject);
+    req.end(data || undefined);
+  });
+}
+
+async function login(port, name, password) {
+  const res = await request(port, 'POST', '/api/auth/login', {body: {login: name, password}});
+  assert.equal(res.status, 200, name);
+  return res.cookie[0].split(';')[0];
+}
+
+function fakeSmtp() {
+  const messages = [];
+  const server = net.createServer(socket => {
+    let buffer = '';
+    let mode = 'command';
+    let body = '';
+    const reply = line => socket.write(line + '\r\n');
+    reply('220 fake ready');
+    socket.on('data', chunk => {
+      buffer += chunk.toString('utf8');
+      let index;
+      while ((index = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, index).replace(/\r$/, '');
+        buffer = buffer.slice(index + 1);
+        if (mode === 'data') {
+          if (line === '.') { messages.push(body); body = ''; mode = 'command'; reply('250 queued'); }
+          else body += line + '\n';
+          continue;
+        }
+        const upper = line.toUpperCase();
+        if (upper === 'DATA') { mode = 'data'; reply('354 go'); }
+        else if (upper === 'QUIT') { reply('221 bye'); socket.end(); }
+        else reply('250 ok');
+      }
+    });
+  });
+  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({server, port: server.address().port, messages})));
+}
+
+// Простейший IMAP-сервер: LOGIN, EXAMINE, UID FETCH, LOGOUT.
+function fakeImap(mailbox) {
+  const commands = [];
+  const server = net.createServer(socket => {
+    let buffer = '';
+    socket.write('* OK fake imap ready\r\n');
+    socket.on('data', chunk => {
+      buffer += chunk.toString('latin1');
+      let index;
+      while ((index = buffer.indexOf('\r\n')) >= 0) {
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 2);
+        const [tag, cmd, ...rest] = line.split(' ');
+        commands.push(cmd + ' ' + rest.join(' '));
+        const upper = String(cmd).toUpperCase();
+        if (upper === 'LOGIN') socket.write(rest.join(' ') === '"crm@example.test" "app-pass"' ? tag + ' OK logged in\r\n' : tag + ' NO bad login\r\n');
+        else if (upper === 'EXAMINE') {
+          const next = Math.max(0, ...mailbox.messages.map(item => item.uid)) + 1;
+          socket.write('* OK [UIDVALIDITY 77] ok\r\n* OK [UIDNEXT ' + next + '] ok\r\n' + tag + ' OK [READ-ONLY] done\r\n');
+        } else if (upper === 'UID' && String(rest[0]).toUpperCase() === 'FETCH') {
+          const range = rest[1];
+          const what = rest.slice(2).join(' ');
+          let picked;
+          if (range.includes(':')) {
+            const from = Number(range.split(':')[0]);
+            picked = mailbox.messages.filter(item => item.uid >= from);
+            if (!picked.length && mailbox.messages.length) picked = [mailbox.messages[mailbox.messages.length - 1]];
+          } else picked = mailbox.messages.filter(item => item.uid === Number(range));
+          let out = '';
+          for (const item of picked) {
+            const raw = Buffer.from(item.raw, 'utf8');
+            if (/HEADER\.FIELDS/i.test(what)) {
+              const head = Buffer.from('From: ' + item.from + '\r\n\r\n', 'utf8');
+              out += '* ' + item.uid + ' FETCH (UID ' + item.uid + ' RFC822.SIZE ' + raw.length + ' BODY[HEADER.FIELDS (FROM)] {' + head.length + '}\r\n' + head.toString('latin1') + ')\r\n';
+            } else {
+              out += '* ' + item.uid + ' FETCH (UID ' + item.uid + ' BODY[] {' + raw.length + '}\r\n' + raw.toString('latin1') + ')\r\n';
+            }
+          }
+          socket.write(Buffer.from(out + tag + ' OK fetch done\r\n', 'latin1'));
+        } else if (upper === 'LOGOUT') { socket.write('* BYE\r\n' + tag + ' OK bye\r\n'); socket.end(); }
+        else socket.write(tag + ' BAD unknown\r\n');
+      }
+    });
+  });
+  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({server, port: server.address().port, commands})));
+}
+
+function mail(from, subject, text) {
+  return 'From: ' + from + '\r\nSubject: =?UTF-8?B?' + Buffer.from(subject).toString('base64') + '?=\r\nMessage-ID: <' + Math.random().toString(36).slice(2) + '@example.test>\r\nDate: Tue, 08 Dec 2026 10:00:00 +1000\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n' + Buffer.from(text).toString('base64') + '\r\n';
+}
+
+async function boot(extra = {}) {
+  const {dir, databasePath} = baseDb();
+  const app = await start({host: '127.0.0.1', port: 0, databasePath, seedDemo: false, adminLogin: 'admin', adminPassword: 'admin-pass-1', adminName: 'Админ', sessionDays: 2, cookieSecure: false, telegramMock: true, telegramPoll: false, telegramBotToken: '', imapPoll: false, imapEnv: {}, smtp: {}, ...extra});
+  return {app, dir};
+}
+
+test('presale role: own ЛК right only, no clients in the shared workspace', () => {
+  assert.equal(M.roles.presale, 'Пресейл-менеджер');
+  const state = {rolePermissions: {}};
+  const user = {id: 'ps', role: 'presale'};
+  const rights = Access.effective(state, user);
+  assert.equal(rights['presale.work'], true);
+  for (const key of ['clients.own', 'clients.all', 'clients.edit', 'inbox.reply', 'finance.view', 'projects.view', 'leads.manage']) assert.equal(rights[key], false, key);
+  assert.equal(Access.effective(state, {id: 's', role: 'sales'})['presale.assign'], true);
+  assert.equal(Access.effective(state, {id: 'd', role: 'developer'})['presale.review'], true);
+});
+
+test('checklists follow the regulation: categories, ★ and deadlines in working days', () => {
+  assert.equal(lists.questionsFor('bot').some(item => item.ai), false);
+  assert.equal(lists.questionsFor('ai').filter(item => item.ai).length, 3);
+  assert.equal(lists.questionsFor('crm').length, 21);
+  assert.ok(lists.questionsFor('full').some(item => item.id === 'f1' && item.star));
+  assert.equal(lists.CATEGORIES.bot.days, 2);
+  assert.equal(lists.CATEGORIES.full.days, 3);
+  // Ответы в пятницу 11.12: бот — до вторника 15.12, CRM — до среды 16.12.
+  assert.equal(presale.estimateDue({category: 'bot', answersReceivedAt: '2026-12-11'}), '2026-12-15');
+  assert.equal(presale.estimateDue({category: 'crm', answersReceivedAt: '2026-12-11'}), '2026-12-16');
+  assert.equal(presale.maskPhones('звонить +7 000 000-00-01 или 8(000)0000002, офис 12'), 'звонить ••• скрыт ••• или ••• скрыт •••, офис 12');
+});
+
+test('presale sees only the assigned request, without phones, prices or KP, and works the checklist', async () => {
+  const fake = await fakeSmtp();
+  const {app, dir} = await boot({smtp: {host: '127.0.0.1', port: String(fake.port), secure: '0', user: '', pass: '', from: 'crm@example.test', fromName: 'АктивПрофи'}});
+  try {
+    const sales = await login(app.port, 'elena', 'elena-pass-1');
+    const ps = await login(app.port, 'petr', 'petr-pass-1');
+    const ps2 = await login(app.port, 'gleb', 'gleb-pass-1');
+    const dev = await login(app.port, 'denis', 'denis-pass-1');
+
+    const denied = await request(app.port, 'POST', '/api/presale/requests', {cookie: ps, body: {clientId: 'anna', presaleId: 'ps', category: 'bot', hourLimit: 6}});
+    assert.equal(denied.status, 403);
+    const created = await request(app.port, 'POST', '/api/presale/requests', {cookie: sales, body: {clientId: 'anna', presaleId: 'ps', developerId: 'dev', category: 'bot', hourLimit: 6, meetingAt: '2026-12-09T11:00', meetingLink: 'https://telemost.yandex.ru/j/12345678901234', recordingConsent: 'yes', brief: 'Нужен бот записи'}});
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    const id = created.json.request.id;
+    assert.equal(created.json.request.number, 'ПС-1');
+    const bad = await request(app.port, 'POST', '/api/presale/requests', {cookie: sales, body: {clientId: 'olga', presaleId: 'ps', category: 'bot', hourLimit: 4, meetingLink: 'https://evil.example.test/meet'}});
+    assert.equal(bad.status, 400);
+
+    const workspace = await request(app.port, 'GET', '/api/workspace', {cookie: ps});
+    assert.equal(workspace.json.state.clients.length, 0);
+    assert.equal((await request(app.port, 'GET', '/api/clients', {cookie: ps})).json.clients.length, 0);
+    assert.equal((await request(app.port, 'GET', '/api/kp/inputs?clientId=anna', {cookie: ps})).status, 403);
+
+    const mine = await request(app.port, 'GET', '/api/presale', {cookie: ps});
+    assert.equal(mine.status, 200);
+    assert.equal(mine.json.requests.length, 1);
+    assert.equal(mine.json.canCreate, false);
+    assert.deepEqual(mine.json.clients, []);
+    const card = mine.json.requests[0];
+    const text = JSON.stringify(card);
+    assert.ok(!text.includes('+70000000001') && !text.includes('000 000-00-01'), 'телефон скрыт');
+    assert.ok(!text.includes('250000') && !text.includes('kp.example.test'), 'нет суммы и КП');
+    assert.equal(card.rights.work, true);
+    assert.equal(card.rights.manage, false);
+    assert.equal(card.meetingLink, 'https://telemost.yandex.ru/j/12345678901234');
+    assert.ok(card.sections.length === 2 && card.letter.count === 18);
+    assert.equal((await request(app.port, 'GET', '/api/presale', {cookie: ps2})).json.requests.length, 0);
+    assert.equal((await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: ps2, body: {meetingNotes: 'чужое'}})).status, 403);
+    assert.equal((await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: ps, body: {hourLimit: 50}})).status, 403);
+
+    const marked = await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: ps, body: {checklist: {g1: {state: 'known', note: 'Есть в карточке'}, g2: {state: 'answered', note: '3 администратора'}, zz: {state: 'known'}}, customQuestions: [{text: 'Сколько филиалов подключаем?', topic: 'Объёмы'}]}});
+    assert.equal(marked.status, 200, JSON.stringify(marked.json));
+    const r1 = marked.json.request;
+    assert.equal(r1.checklist.zz, undefined);
+    assert.equal(r1.letter.count, 17);
+    assert.match(r1.letter.subject, /^Уточняющие вопросы по итогам встречи 09\.12\.2026 \[ПС-1\]$/);
+    assert.match(r1.letter.text, /Встреча записана с вашего согласия/);
+    assert.match(r1.letter.text, /Объёмы:\n(\d+\. .+\n)*\d+\. Сколько филиалов подключаем\?/);
+    assert.ok(!/Какую задачу нужно решить/.test(r1.letter.text), 'известный вопрос не уходит клиенту');
+    assert.ok(!/скидк|₽|стоимость работ/i.test(r1.letter.text));
+
+    const sheet = await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: ps, body: {timesheetAdd: {date: '2026-12-08', kind: 'prep', hours: 1.5, note: 'Чек-лист'}}});
+    assert.equal(sheet.json.request.hoursUsed, 1.5);
+    assert.equal(sheet.json.request.hoursLeft, 4.5);
+
+    const wrongTo = await request(app.port, 'POST', '/api/presale/requests/' + id + '/mail', {cookie: ps, body: {to: 'olga@example.test', confirmTo: 'olga@example.test', text: 'Вопросы'}});
+    assert.equal(wrongTo.status, 400);
+    const price = await request(app.port, 'POST', '/api/presale/requests/' + id + '/mail', {cookie: ps, body: {to: 'anna@example.test', confirmTo: 'anna@example.test', text: 'Стоимость будет 100 000 ₽'}});
+    assert.equal(price.status, 400);
+    const sent = await request(app.port, 'POST', '/api/presale/requests/' + id + '/mail', {cookie: ps, body: {to: 'anna@example.test', confirmTo: 'anna@example.test', subject: r1.letter.subject, text: r1.letter.text}});
+    assert.equal(sent.status, 200, JSON.stringify(sent.json));
+    assert.equal(sent.json.request.status, 'questions');
+    assert.equal(sent.json.request.letters[0].status, 'sent');
+    assert.equal(fake.messages.length, 1);
+    assert.match(fake.messages[0], /To: <anna@example\.test>/);
+
+    const off = await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: sales, body: {mailByPresale: false}});
+    assert.equal(off.status, 200);
+    assert.equal((await request(app.port, 'POST', '/api/presale/requests/' + id + '/mail', {cookie: ps, body: {to: 'anna@example.test', confirmTo: 'anna@example.test', text: 'Ещё вопрос'}})).status, 403);
+
+    const early = await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: ps, body: {estimateReady: true}});
+    assert.equal(early.status, 400);
+    const answers = await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: sales, body: {answers: {g3: 'amoCRM, сайт на Тильде'}, answersReceivedAt: '2026-12-11'}});
+    assert.equal(answers.json.request.estimateDue, '2026-12-15');
+    assert.equal(answers.json.request.status, 'answers');
+    const est = await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: ps, body: {estimate: {solution: 'Бот в Telegram', scope: 'Сценарий записи', exclusions: 'Оплата', deadlines: '10 рабочих дней', risks: 'Нет API расписания', assumptions: 'Расписание в таблице', openQuestions: '', hours: [{work: 'Сценарий', hours: 8}, {work: 'Интеграция', hours: 12}]}}});
+    assert.equal(est.status, 200);
+    assert.equal((await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: ps, body: {confirmHours: true}})).status, 403);
+    const devView = await request(app.port, 'GET', '/api/presale', {cookie: dev});
+    assert.equal(devView.json.requests.length, 1);
+    assert.equal(devView.json.requests[0].client.emails.length, 0);
+    const confirmed = await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: dev, body: {confirmHours: true}});
+    assert.equal(confirmed.json.request.estimate.devConfirmedBy, 'dev');
+    const ready = await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: ps, body: {estimateReady: true}});
+    assert.equal(ready.json.request.status, 'estimate');
+    assert.equal((await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: ps, body: {status: 'accepted'}})).status, 403);
+
+    const chat = await request(app.port, 'POST', '/api/presale/requests/' + id + '/chat', {cookie: ps, body: {text: 'Оценка готова, посмотрите'}});
+    assert.equal(chat.json.chat.length, 1);
+    const bell = await request(app.port, 'GET', '/api/notifications', {cookie: sales});
+    assert.ok(bell.json.items.some(item => item.refKind === 'presale' && /Оценка готова|Техническая оценка/.test(item.title)));
+    const workspaceSales = await request(app.port, 'GET', '/api/workspace', {cookie: sales});
+    const anna = workspaceSales.json.state.clients.find(item => item.id === 'anna');
+    assert.match(anna.notes[0], /Пётр · .*Отправлено \(почта\) кому anna@example\.test/);
+    assert.ok(workspaceSales.json.state.communications.some(item => item.provider === 'telemost' && item.entityId === 'anna'));
+  } finally {
+    await app.close();
+    fake.server.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('client Telegram group: presale reads it while the request is open', async () => {
+  const {app, dir} = await boot();
+  try {
+    const sales = await login(app.port, 'elena', 'elena-pass-1');
+    const ps = await login(app.port, 'petr', 'petr-pass-1');
+    const ps2 = await login(app.port, 'gleb', 'gleb-pass-1');
+    const created = await request(app.port, 'POST', '/api/presale/requests', {cookie: sales, body: {clientId: 'anna', presaleId: 'ps', category: 'crm', hourLimit: 8}});
+    const id = created.json.request.id;
+    app.telegram.applyUpdate({update_id: 50, message: {message_id: 5, date: 1765000000, chat: {id: -100777, type: 'supergroup', title: 'Альфа · АктивПрофи'}, from: {id: 9001, first_name: 'Анна'}, text: 'Добрый день, жду вопросы'}});
+    const list = await request(app.port, 'GET', '/api/presale', {cookie: sales});
+    assert.ok(list.json.freeGroups.some(item => item.chatId === '-100777'));
+    assert.equal((await request(app.port, 'POST', '/api/presale/requests/' + id + '/telegram', {cookie: ps, body: {chatId: '-100777'}})).status, 403);
+    const linked = await request(app.port, 'POST', '/api/presale/requests/' + id + '/telegram', {cookie: sales, body: {chatId: '-100777'}});
+    assert.equal(linked.status, 200, JSON.stringify(linked.json));
+    assert.equal(linked.json.request.telegram.chatId, '-100777');
+    const read = await request(app.port, 'GET', '/api/telegram/messages?chatId=-100777', {cookie: ps});
+    assert.equal(read.status, 200);
+    assert.equal(read.json.messages[0].text, 'Добрый день, жду вопросы');
+    assert.equal((await request(app.port, 'GET', '/api/telegram/messages?chatId=-100777', {cookie: ps2})).status, 403);
+    const sent = await request(app.port, 'POST', '/api/telegram/messages', {cookie: ps, body: {chatId: '-100777', text: 'Здравствуйте, я пресейл'}});
+    assert.equal(sent.status, 200);
+    const overview = await request(app.port, 'GET', '/api/telegram', {cookie: ps});
+    assert.ok(overview.json.chats.some(chat => chat.chatId === '-100777' && chat.visible && chat.link.scope === 'client'));
+    await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: sales, body: {status: 'accepted'}});
+    assert.equal((await request(app.port, 'GET', '/api/telegram/messages?chatId=-100777', {cookie: ps})).status, 403);
+    assert.equal((await request(app.port, 'GET', '/api/telegram/messages?chatId=-100777', {cookie: sales})).status, 200);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('client replies come in by IMAP; other mail of the box is not downloaded', async () => {
+  const mailbox = {messages: [{uid: 3, from: 'old@example.test', raw: mail('old@example.test', 'Старое', 'старое письмо')}]};
+  const imap = await fakeImap(mailbox);
+  const {app, dir} = await boot({imapEnv: {IMAP_HOST: '127.0.0.1', IMAP_PORT: String(imap.port), IMAP_SECURE: '0', SMTP_USER: 'crm@example.test', SMTP_PASS: 'app-pass'}});
+  try {
+    const sales = await login(app.port, 'elena', 'elena-pass-1');
+    const ps = await login(app.port, 'petr', 'petr-pass-1');
+    const admin = await login(app.port, 'admin', 'admin-pass-1');
+    const created = await request(app.port, 'POST', '/api/presale/requests', {cookie: sales, body: {clientId: 'anna', presaleId: 'ps', category: 'bot', hourLimit: 6}});
+    const id = created.json.request.id;
+    assert.equal((await request(app.port, 'POST', '/api/presale/mail-check', {cookie: ps})).status, 403);
+    const first = await request(app.port, 'POST', '/api/presale/mail-check', {cookie: admin});
+    assert.equal(first.status, 200, JSON.stringify(first.json));
+    assert.equal(first.json.status.imported, 0, 'история ящика не загружается');
+    mailbox.messages.push({uid: 4, from: 'Анна <anna@example.test>', raw: mail('Анна <anna@example.test>', 'Re: Уточняющие вопросы [ПС-1]', 'Пользователей 5, CRM нет.\n\nВт, 8 дек. 2026 г., CRM пишет:\n> 1. Кто будет пользоваться?')});
+    mailbox.messages.push({uid: 5, from: 'bank@example.test', raw: mail('bank@example.test', 'Выписка', 'конфиденциально')});
+    const second = await request(app.port, 'POST', '/api/presale/mail-check', {cookie: admin});
+    assert.equal(second.json.status.imported, 1);
+    assert.ok(imap.commands.some(line => /UID FETCH 4 \(UID BODY\.PEEK\[\]\)/.test(line)));
+    assert.ok(!imap.commands.some(line => /UID FETCH 5 /.test(line)), 'чужое письмо не скачано');
+    assert.ok(!imap.commands.some(line => /STORE|\\Seen/i.test(line)), 'письма не помечаются прочитанными');
+    const mine = await request(app.port, 'GET', '/api/presale', {cookie: ps});
+    const inbox = mine.json.requests.find(item => item.id === id).inbox;
+    assert.equal(inbox.length, 1);
+    assert.equal(inbox[0].text, 'Пользователей 5, CRM нет.');
+    const ws = await request(app.port, 'GET', '/api/workspace', {cookie: sales});
+    assert.ok(ws.json.state.externalMessages.some(item => item.direction === 'inbound' && item.text === 'Пользователей 5, CRM нет.'));
+    const third = await request(app.port, 'POST', '/api/presale/mail-check', {cookie: admin});
+    assert.equal(third.json.status.imported, 1, 'повтор не дублирует');
+  } finally {
+    await app.close();
+    imap.server.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('Telemost meeting is created by API only with a token; mail parser keeps only the reply', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options) => { calls.push({url, options}); return {ok: true, status: 201, json: async () => ({id: 'c1', join_url: 'https://telemost.yandex.ru/j/55500011122233'})}; };
+  const {app, dir} = await boot({telemostToken: 'test-token', telemostFetch: fetchImpl});
+  try {
+    const sales = await login(app.port, 'elena', 'elena-pass-1');
+    const ps = await login(app.port, 'petr', 'petr-pass-1');
+    const created = await request(app.port, 'POST', '/api/presale/requests', {cookie: sales, body: {clientId: 'anna', presaleId: 'ps', category: 'ai', hourLimit: 5, recordingConsent: 'yes'}});
+    const id = created.json.request.id;
+    assert.equal((await request(app.port, 'POST', '/api/presale/requests/' + id + '/telemost', {cookie: ps})).status, 403);
+    const made = await request(app.port, 'POST', '/api/presale/requests/' + id + '/telemost', {cookie: sales});
+    assert.equal(made.status, 200, JSON.stringify(made.json));
+    assert.equal(made.json.request.meetingLink, 'https://telemost.yandex.ru/j/55500011122233');
+    assert.equal(calls[0].url, 'https://cloud-api.yandex.net/v1/telemost-api/conferences');
+    assert.equal(JSON.parse(calls[0].options.body).is_auto_cloud_recording_enabled, true);
+    assert.equal(calls[0].options.headers.Authorization, 'OAuth test-token');
+  } finally {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+  const plain = await boot();
+  try {
+    const sales = await login(plain.app.port, 'elena', 'elena-pass-1');
+    const created = await request(plain.app.port, 'POST', '/api/presale/requests', {cookie: sales, body: {clientId: 'anna', presaleId: 'ps', category: 'ai', hourLimit: 5}});
+    const res = await request(plain.app.port, 'POST', '/api/presale/requests/' + created.json.request.id + '/telemost', {cookie: sales});
+    assert.equal(res.status, 400);
+    assert.match(res.json.error, /TELEMOST_OAUTH_TOKEN/);
+  } finally {
+    await plain.app.close();
+    fs.rmSync(plain.dir, {recursive: true, force: true});
+  }
+  assert.equal(stripQuote('Да, 5 ролей.\n\n-----Original Message-----\nFrom: x'), 'Да, 5 ролей.');
+  const parsed = parseMessage(Buffer.from('From: "Ivan" <IVAN@example.test>\r\nSubject: =?koi8-r?B?8NLJ18XU?=\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Ответ</p><br>ok', 'utf8'));
+  assert.equal(parsed.from, 'ivan@example.test');
+  assert.equal(parsed.subject, 'Привет');
+  assert.equal(parsed.text, 'Ответ\n\nok');
+});
+
+test('AI agent marks answered questions from meeting notes; presale confirms them', async () => {
+  const seen = [];
+  const ycFetch = async (url, options) => {
+    seen.push(JSON.parse(options.body));
+    const text = JSON.stringify({marks: [{id: 'g2', answered: true, evidence: 'Пользователей 5: администратор и 4 менеджера'}, {id: 'g7', answered: false, evidence: ''}, {id: 'xx', answered: true}]});
+    return {ok: true, status: 200, text: async () => JSON.stringify({result: {alternatives: [{message: {text}}], usage: {}}})};
+  };
+  const {app, dir} = await boot({ycApiKey: 'fake-key', ycFolderId: 'fake-folder', ycFetch});
+  try {
+    const sales = await login(app.port, 'elena', 'elena-pass-1');
+    const ps = await login(app.port, 'petr', 'petr-pass-1');
+    const created = await request(app.port, 'POST', '/api/presale/requests', {cookie: sales, body: {clientId: 'anna', presaleId: 'ps', category: 'bot', hourLimit: 6}});
+    const id = created.json.request.id;
+    assert.equal((await request(app.port, 'POST', '/api/presale/requests/' + id + '/ai-check', {cookie: ps})).status, 400, 'без текста встречи');
+    await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: ps, body: {meetingNotes: 'Клиент: работать будут 5 человек, администратор и четыре менеджера. Сроки пока не знают.'}});
+    assert.equal((await request(app.port, 'POST', '/api/presale/requests/' + id + '/ai-check', {cookie: sales})).status, 403);
+    const checked = await request(app.port, 'POST', '/api/presale/requests/' + id + '/ai-check', {cookie: ps});
+    assert.equal(checked.status, 200, JSON.stringify(checked.json));
+    assert.deepEqual(checked.json.request.aiCheck.marks.map(item => item.id), ['g2', 'g7']);
+    assert.equal(checked.json.request.checklist.g2, undefined, 'до проверки пресейлом отметки не применяются');
+    assert.match(seen[0].messages[1].text, /g2: Кто будет пользоваться решением/);
+    const applied = await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: ps, body: {applyAi: true}});
+    assert.equal(applied.json.request.checklist.g2.state, 'answered');
+    assert.equal(applied.json.request.checklist.g7, undefined);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});

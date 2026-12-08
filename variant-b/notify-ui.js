@@ -36,6 +36,7 @@ async function notifyRead(id) {
   if (item?.refKind === 'client' && item.refId) { selected = item.refId; page = 'clients'; }
   if (item?.refKind === 'project' && item.refId) { projectId = item.refId; page = 'project'; }
   if (item?.refKind === 'task' && item.refId) page = 'tasks';
+  if (item?.refKind === 'presale' && item.refId) { if (typeof presaleOpen === 'function') presaleOpen(item.refId); page = 'presale'; }
   const dialog = document.querySelector('#modal');
   if (dialog?.open) dialog.close();
   render();

@@ -361,6 +361,32 @@ function migrate(db) {
   `);
   const notify = db.get('SELECT id FROM schema_migrations WHERE id = ?', '009-notify');
   if (!notify) db.run('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', '009-notify', new Date().toISOString());
+  // Пресейл: заявки на технический аудит и внутренний чат по заявке.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS presale_requests (
+      id TEXT PRIMARY KEY,
+      seq INTEGER NOT NULL,
+      client_id TEXT NOT NULL,
+      presale_id TEXT NOT NULL DEFAULT '',
+      manager_id TEXT NOT NULL DEFAULT '',
+      developer_id TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'new',
+      data TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_presale_client ON presale_requests(client_id);
+    CREATE INDEX IF NOT EXISTS idx_presale_presale ON presale_requests(presale_id);
+    CREATE TABLE IF NOT EXISTS presale_chat (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      request_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_presale_chat_request ON presale_chat(request_id, id);
+  `);
+  if (!db.get('SELECT id FROM schema_migrations WHERE id = ?', '010-presale')) db.run('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', '010-presale', new Date().toISOString());
 }
 
 module.exports = {openDatabase, migrate, SCHEMA};

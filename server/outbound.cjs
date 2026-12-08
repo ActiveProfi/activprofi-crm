@@ -160,4 +160,4 @@ async function testMail(user, mailer, body) {
   return {ok: true, to};
 }
 
-module.exports = {sendEmail, sendTelegram, testMail, MAIL_OFF, telegramTarget};
+module.exports = {sendEmail, sendTelegram, testMail, MAIL_OFF, telegramTarget, remember, allowedEmails};

@@ -87,6 +87,7 @@ function telegramMessagesHtml(messages) {
 function telegramAudience(chat) {
   if (chat?.link?.scope === 'team') return 'Видят все, кто вошёл в CRM.';
   if (chat?.link?.scope === 'project') return 'Видят участники проекта, администратор, проджект и руководитель разработки.';
+  if (chat?.link?.scope === 'client') return 'Группа с клиентом на этапе КП и ТЗ. Видят менеджер клиента, администратор и пресейл с открытой заявкой.';
   return '';
 }
 
@@ -94,6 +95,7 @@ function telegramDestination(chat) {
   if (!chat) return '';
   if (chat.link?.scope === 'project') return `Уйдёт в группу «${chat.title}» проекта «${chat.link.projectTitle || 'проект'}», от вашего имени.`;
   if (chat.link?.scope === 'team') return `Уйдёт в командную группу «${chat.title}», от вашего имени.`;
+  if (chat.link?.scope === 'client') return `Уйдёт в группу с клиентом «${chat.title}», от вашего имени.`;
   return `Уйдёт в группу «${chat.title}», от вашего имени.`;
 }
 
@@ -115,6 +117,7 @@ function telegramHow(data) {
 }
 
 function telegramMenu(chat, data) {
+  if (chat.link?.scope === 'client') return '';
   const manageable = chat.link?.scope === 'team' ? u().role === 'admin' : telegramCanAssign(data, chat.link?.projectId);
   if (!manageable) return '';
   const relink = telegramRelinkId === chat.chatId ? `<form class="tg-relink"><label>Перепривязать<select name="target">${u().role === 'admin' ? '<option value="team">Командный чат</option>' : ''}${(data.projects || []).map(project => `<option value="${esc(project.id)}"${project.id === chat.link?.projectId ? ' selected' : ''}>${esc(project.title)}</option>`).join('')}</select></label><button class="btn primary" type="submit" data-tg="assign" data-id="${esc(chat.chatId)}">Сохранить</button></form>` : '';
@@ -123,7 +126,7 @@ function telegramMenu(chat, data) {
 
 function telegramThread(chat, messages, data) {
   if (!chat) return '<section class="tg-chat"><p class="muted tg-empty">Выберите переписку слева.</p></section>';
-  const heading = chat.link?.scope === 'project' ? (chat.link.projectTitle || 'Проект') : 'Командный чат';
+  const heading = chat.link?.scope === 'project' ? (chat.link.projectTitle || 'Проект') : chat.link?.scope === 'client' ? 'Клиент: ' + (chat.link.clientTitle || chat.title) : 'Командный чат';
   return `<section class="tg-chat"><div class="tg-head"><div><h2>${esc(heading)}</h2><p>Группа Telegram: ${esc(chat.title)}</p><p class="tg-who">${esc(telegramAudience(chat))}</p></div>${telegramMenu(chat, data)}</div><div class="tg-messages">${telegramMessagesHtml(messages)}</div>${telegramComposer(chat)}</section>`;
 }
 
@@ -150,7 +153,7 @@ function telegramDialogs(data) {
   });
   if (!dialogs.length) return '<p class="muted">Привязанных переписок пока нет.</p>';
   return dialogs.map(chat => {
-    const title = chat.link.scope === 'project' ? (chat.link.projectTitle || chat.title) : 'Командный чат';
+    const title = chat.link.scope === 'project' ? (chat.link.projectTitle || chat.title) : chat.link.scope === 'client' ? 'Клиент: ' + (chat.link.clientTitle || chat.title) : 'Командный чат';
     return `<button type="button" class="tg-dialog ${chat.chatId === telegramChatId ? 'active' : ''}" data-tg="open" data-id="${esc(chat.chatId)}"><span><strong>${esc(title)}</strong><small>${esc(chat.title)}</small></span>${chat.unread ? `<b class="tg-count">${chat.unread}</b>` : ''}</button>`;
   }).join('');
 }

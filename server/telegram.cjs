@@ -81,7 +81,16 @@ function createMemoryMock() {
   };
 }
 
-function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false}) {
+function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false, canSeeClient = null}) {
+  // Группа клиента (scope 'client', project_id = id клиента): на этапе КП и ТЗ её видят менеджер клиента,
+  // админ и сотрудники с открытой заявкой пресейла по этому клиенту.
+  function seeClient(user, clientId) {
+    if (!clientId) return false;
+    if (canSeeClient) return canSeeClient(user, clientId);
+    const snapshot = store.load(db);
+    const client = (snapshot.clients || []).find(item => item.id === clientId);
+    return !!client && M.canClient(snapshot, user, client);
+  }
   const memory = mock ? createMemoryMock() : null;
   let stopped = false;
   let timer = null;
@@ -222,6 +231,8 @@ function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false}) 
     const id = String(chatId || '');
     const team = linkRow('team');
     if (team && team.chat_id === id) return true;
+    const clientLink = db.get("SELECT project_id FROM telegram_links WHERE scope = 'client' AND chat_id = ?", id);
+    if (clientLink) return seeClient(user, clientLink.project_id);
     const projectId = projectIdForChat(id);
     if (!projectId) return false;
     return M.canProject(state(), user, projectId);
@@ -282,7 +293,8 @@ function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false}) 
     return chats.map(chat => {
       const link = links.find(item => item.chat_id === chat.chat_id) || null;
       const project = link?.scope === 'project' ? projects.find(item => item.id === link.project_id) : null;
-      const visible = link?.scope === 'team' || (project ? M.canProject(snapshot, user, project.id) : false);
+      const client = link?.scope === 'client' ? (snapshot.clients || []).find(item => item.id === link.project_id) : null;
+      const visible = link?.scope === 'team' || (project ? M.canProject(snapshot, user, project.id) : false) || (client ? seeClient(user, client.id) : false);
       if (!visible && !discover) return null;
       return {
         chatId: chat.chat_id,
@@ -290,7 +302,7 @@ function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false}) 
         username: chat.username || '',
         chatType: chat.chat_type,
         updatedAt: chat.updated_at,
-        link: link ? {scope: link.scope, projectId: link.project_id, projectTitle: project?.title || ''} : null,
+        link: link ? {scope: link.scope, projectId: link.scope === 'client' ? '' : link.project_id, clientId: link.scope === 'client' ? link.project_id : '', projectTitle: project?.title || '', clientTitle: client ? (client.name || client.company || 'Клиент') : ''} : null,
         unread: visible ? unreadFor(user.id, chat.chat_id) : 0,
         visible,
       };

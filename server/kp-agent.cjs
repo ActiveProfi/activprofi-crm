@@ -648,4 +648,4 @@ function jobFor(user, id) {
   return {status: 'done', jobId: job.id, result: job.result};
 }
 
-module.exports = {DRAFT_SCHEMA, obj, arr, STR, NUM, BOOL, run, startJob, jobFor, collect, validateDraft, formFor, documentText, unzipEntry, parseJson, normalCode, numbersIn, cleanSelected, cleanPrevious, buildMessages, positions, agentSettings, systemPrompt, PRICE, ALLOWED_ROLES, checkAccess: inputs.checkAccess, _jobs: jobs};
+module.exports = {callModel, DRAFT_SCHEMA, obj, arr, STR, NUM, BOOL, run, startJob, jobFor, collect, validateDraft, formFor, documentText, unzipEntry, parseJson, normalCode, numbersIn, cleanSelected, cleanPrevious, buildMessages, positions, agentSettings, systemPrompt, PRICE, ALLOWED_ROLES, checkAccess: inputs.checkAccess, _jobs: jobs};
