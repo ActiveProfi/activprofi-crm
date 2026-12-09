@@ -7,9 +7,9 @@
 .pc-msg.mine{margin-left:auto;background:#d9f3ef;border-color:#b7e2db;border-radius:12px 12px 4px 12px}
 .pc-msg.client-in{background:#fff;border-color:#eadcc4}
 .pc-msg.client-out{margin-left:auto;background:#eaf3ff;border-color:#c4d9f2;border-radius:12px 12px 4px 12px}
-.pc-msg header{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;color:#4b6878}
-.pc-msg header strong{color:#092a3c;font-size:13px}
-.pc-msg header time{margin-left:auto}
+.pc-msg-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;color:#4b6878}
+.pc-msg-head strong{color:#092a3c;font-size:13px}
+.pc-msg-head time{margin-left:auto}
 .pc-msg small{display:block;color:#5d7a88;font-size:12px;margin-top:3px}
 .pc-msg p{margin:5px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
 .pc-role{background:#eef4f7;border-radius:10px;padding:1px 8px}
@@ -42,3 +42,5 @@
 .pc-confirm{margin:8px 0}
 .pc-unlink{text-align:right;margin:0}
 @media (max-width:720px){.pc-msg{max-width:100%}}
+.pc-subject[hidden]{display:none}
+.pc-msg-head{background:none;border:0;padding:0;min-height:0;height:auto;box-shadow:none}

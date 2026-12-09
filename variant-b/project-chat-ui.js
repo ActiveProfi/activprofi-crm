@@ -44,7 +44,7 @@ function projectDiscussionView() {
 
 function pcDiscussionFeed(data) {
   return data.messages.length
-    ? data.messages.map(item => `<article class="pc-msg ${item.mine ? 'mine' : ''}"><header><strong>${esc(item.author)}</strong>${item.roleLabel ? `<span class="pc-role">${esc(item.roleLabel)}</span>` : ''}<time>${esc(pcWhen(item.at))}</time>${item.canDelete ? `<button type="button" class="link pc-del" data-pc="delete" data-id="${item.id}" aria-label="Удалить сообщение">удалить</button>` : ''}</header><p>${pcText(item.text, data.people)}</p></article>`).join('')
+    ? data.messages.map(item => `<article class="pc-msg ${item.mine ? 'mine' : ''}"><div class="pc-msg-head"><strong>${esc(item.author)}</strong>${item.roleLabel ? `<span class="pc-role">${esc(item.roleLabel)}</span>` : ''}<time>${esc(pcWhen(item.at))}</time>${item.canDelete ? `<button type="button" class="link pc-del" data-pc="delete" data-id="${item.id}" aria-label="Удалить сообщение">удалить</button>` : ''}</div><p>${pcText(item.text, data.people)}</p></article>`).join('')
     : '<p class="muted pc-empty">Сообщений пока нет. Напишите первое — его увидит только команда проекта.</p>';
 }
 
@@ -133,7 +133,7 @@ function pcFeedItem(item) {
   const flag = item.status === 'draft' ? '<span class="pc-state off">не отправлено: почта не подключена</span>' : item.status === 'error' ? `<span class="pc-state off">ошибка${item.error ? ': ' + esc(item.error) : ''}</span>` : '';
   const file = item.fileId ? `<div><a href="/api/telegram/files/${item.fileId}">Скачать ${esc(item.fileName || 'файл')}</a></div>` : '';
   const meta = item.channel === 'email' ? (item.subject ? 'тема: ' + esc(item.subject) : '') : (item.group ? 'группа «' + esc(item.group) + '»' : '');
-  return `<article class="pc-msg client-${out ? 'out' : 'in'}"><header><strong>${esc(item.author)}</strong><span class="pc-chan ${item.channel}">${channel}</span><span class="pc-role">${out ? 'мы → клиенту' : 'от клиента'}</span><time>${esc(pcWhen(item.at))}</time></header>${meta ? `<small>${meta}</small>` : ''}<p>${esc(text)}</p>${file}${flag}</article>`;
+  return `<article class="pc-msg client-${out ? 'out' : 'in'}"><div class="pc-msg-head"><strong>${esc(item.author)}</strong><span class="pc-chan ${item.channel}">${channel}</span><span class="pc-role">${out ? 'мы → клиенту' : 'от клиента'}</span><time>${esc(pcWhen(item.at))}</time></div>${meta ? `<small>${meta}</small>` : ''}<p>${esc(text)}</p>${file}${flag}</article>`;
 }
 
 function pcClientFeedHtml(data) {
