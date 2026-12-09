@@ -63,21 +63,60 @@ const category=u=>(!u.permissionsUntil||u.permissionsUntil>=new Date().toISOStri
 const isSales=u=>!!categories[category(u)],canImport=(u,s={})=>M.has(s,u,'leads.manage')&&!M.onProbation(u);
 const socialFields={socials:'Соцсети — ссылки на профили',telegram:'Telegram',vk:'ВКонтакте',instagram:'Instagram',whatsapp:'WhatsApp',ok:'Одноклассники'};
 Object.assign(fields,socialFields);Object.assign(aliases,{socials:['соцсети','социальные сети','соц сети','профиль','ссылка на профиль','ссылка','social','socials','social media','контакты'],telegram:['telegram','телеграм','телеграмм','tg','тг'],vk:['vk','вк','вконтакте','vkontakte'],instagram:['instagram','инстаграм','инстаграмм','inst'],whatsapp:['whatsapp','ватсап','ватсапп','вотсап'],ok:['ok','одноклассники','ок']});
-function socialLinks(data){
- const result=[];for(const key of Object.keys(socialFields)){for(let raw of String(data[key]||'').split(/[\n;,]+/).map(x=>x.trim()).filter(Boolean)){
-  let value=raw;
-  if(!/^https?:\/\//i.test(value)){
-   if(/^[\w.-]+\.[a-z]{2,}\//i.test(value))value='https://'+value;
-   else {const handle=value.replace(/^@/,'');if(key==='whatsapp'&&/^\+?[\d\s()-]+$/.test(value))value='https://wa.me/'+phone(value);else if(['telegram','vk','instagram','ok'].includes(key)&&/^[\w.]+$/.test(handle))value='https://'+({telegram:'t.me/',vk:'vk.com/',instagram:'instagram.com/',ok:'ok.ru/profile/'}[key])+handle;else throw Error('Укажите полную ссылку на профиль: '+raw)}
-  }
-  let url;try{url=new URL(value)}catch{throw Error('Некорректная ссылка: '+raw)}
-  if(!['http:','https:'].includes(url.protocol)||url.username||url.password||!url.hostname.includes('.')||!url.pathname.replace(/\//g,''))throw Error('Нужна ссылка на конкретный профиль: '+raw);
-  let host=url.hostname.toLowerCase().replace(/^www\./,'').replace(/^m\.(vk\.com|ok\.ru)$/,'$1');if(host==='telegram.me')host='t.me';if(host==='vk.ru')host='vk.com';
-  let path=url.pathname.replace(/\/+$/,'');if(['t.me','vk.com','instagram.com','wa.me','ok.ru'].includes(host)){path=path.toLowerCase();url.search='';url.hash=''}
-  url.hostname=host;url.protocol='https:';url.pathname=path;
-  const link=url.href.replace(/\/$/,'');if(!result.includes(link))result.push(link);
- }}return result;
+// Соцсети: одна строка — одна ссылка, после ссылки может быть пояснение, например «(канал «УЦ Годограф Лобня»)».
+// Строки делятся только по переводу строки: запятая и «;» внутри строки ссылку не разделяют.
+const socialProfileHosts=['t.me','vk.com','instagram.com','wa.me','ok.ru'];
+const socialUrlRe=/(?:https?:\/\/|(?:www\.)?(?:t\.me|telegram\.me|vk\.com|vk\.ru|ok\.ru|wa\.me|instagram\.com)\/)[^\s<>"'«»]+/gi;
+function trimSocialUrl(token){
+ let t=token;
+ for(;;){
+  const before=t;
+  t=t.replace(/[.,;:!?]+$/,'');
+  if(t.endsWith(')')&&(t.split('(').length<t.split(')').length))t=t.slice(0,-1);
+  if(t.endsWith(']')&&(t.split('[').length<t.split(']').length))t=t.slice(0,-1);
+  if(t===before)return t;
+ }
 }
+// Разбирает одну строку: ссылки с их позициями и пояснение (остальной текст строки).
+function socialLineParts(line,key='socials'){
+ const text=String(line??'').trim();
+ const links=[];
+ if(!text)return {text,links,note:''};
+ socialUrlRe.lastIndex=0;let m;
+ while((m=socialUrlRe.exec(text))){
+  const token=trimSocialUrl(m[0]);if(!token)continue;
+  let value=token;if(!/^https?:\/\//i.test(value))value='https://'+value;
+  let url;try{url=new URL(value)}catch{continue}
+  if(!['http:','https:'].includes(url.protocol)||url.username||url.password||!url.hostname.includes('.'))continue;
+  let host=url.hostname.toLowerCase().replace(/^www\./,'').replace(/^m\.(vk\.com|ok\.ru)$/,'$1');if(host==='telegram.me')host='t.me';if(host==='vk.ru')host='vk.com';
+  // Соцсети и мессенджеры — только ссылка на конкретный профиль; обычный сайт без пути допустим.
+  if(!url.pathname.replace(/\//g,'')&&socialProfileHosts.includes(host))continue;
+  let path=url.pathname.replace(/\/+$/,'');if(socialProfileHosts.includes(host)){path=path.toLowerCase();url.search='';url.hash=''}
+  url.hostname=host;url.protocol='https:';url.pathname=path;
+  links.push({start:m.index,end:m.index+token.length,raw:token,url:url.href.replace(/\/$/,'')});
+ }
+ // Ник (@name) или номер WhatsApp в отдельной колонке соцсети — как раньше.
+ if(!links.length&&(key==='whatsapp'||!/\s/.test(text))){
+  const handle=text.replace(/^@/,'');let value='';
+  if(key==='whatsapp'&&/^\+?[\d\s()-]+$/.test(text))value='https://wa.me/'+phone(text);
+  else if(['telegram','vk','instagram','ok'].includes(key)&&/^[\w.]+$/.test(handle))value='https://'+({telegram:'t.me/',vk:'vk.com/',instagram:'instagram.com/',ok:'ok.ru/profile/'}[key])+handle;
+  if(value){try{const url=new URL(value);if(url.pathname.replace(/\//g,''))links.push({start:0,end:text.length,raw:text,url:url.href.replace(/\/$/,'')})}catch{}}
+ }
+ let note='',pos=0;for(const l of links){note+=text.slice(pos,l.start);pos=l.end}note+=text.slice(pos);
+ return {text,links,note:note.replace(/\s+/g,' ').trim()};
+}
+function socialLines(data){
+ const out=[];for(const key of Object.keys(socialFields)){for(const line of String(data?.[key]||'').split(/\r?\n/)){const part=socialLineParts(line,key);if(part.text)out.push(part)}}return out;
+}
+function socialLinks(data){
+ const result=[];
+ for(const part of socialLines(data)){
+  if(!part.links.length)throw Error('В строке нет ссылки: '+part.text);
+  for(const l of part.links)if(!result.includes(l.url))result.push(l.url);
+ }
+ return result;
+}
+
 function upgrade(s){s.leadBatches??=[];if(!s.leadsVersion){s.users.push({id:'rop',name:'Ирина',role:'rop',active:true},{id:'intern',name:'Никита',role:'sales_intern',active:true});s.leadsVersion=1}migrateCold(s);
  if(!s.manualFunnelVersion){
   for(const c of s.clients){const b=s.leadBatches.find(b=>b.id===c.batchId),last=c.stageHistory?.at(-1);if(b?.group&&!c.inLeadBase&&!c.processedAt&&['Ждут КП','Ждут звонка','Прислать КП','Перезвонить'].includes(M.stage(s,c)?.name)&&(last?.reason?.startsWith('Распределение по комментариям:')||c.stageHistory?.length===1)){c.inLeadBase=true;c.stageId='';c.stage='';c.stageHistory.push({at:M.today(),stageId:'',reason:'Возврат в базу: воронка только после отработки'});b.baseOnly=true}}
@@ -317,7 +356,7 @@ function preview(s,headers,rows,map,opts){
    }
    delete data.contactBundle;
   }
-  let links=[];try{links=socialLinks(data)}catch(e){errors.push(e.message)};data.socials=links.join('\n');for(const k of Object.keys(socialFields))if(k!=='socials')delete data[k];
+  let links=[];try{links=socialLinks(data);data.socials=socialLines(data).map(part=>part.note?part.text:part.links.map(l=>l.url).join('\n')).join('\n')}catch(e){errors.push(e.message)};for(const k of Object.keys(socialFields))if(k!=='socials')delete data[k];
   if(!pn&&!data.email&&!links.length)errors.push('Нет телефона, email или профиля соцсети');
   if(data.phones.some(v=>phone(v).length<10||phone(v).length>15||/[a-zа-я]/i.test(v)))errors.push('Некорректный телефон');
   if(data.emails.some(v=>! /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)))errors.push('Некорректный email');
@@ -612,5 +651,5 @@ function reactivate(s,u,ids,opts={}){
  for(const c of ok)returnToBase(c,batch.id,at,'Возврат в базу лидов для повторной работы');
  syncLeads(s);return {batch,count:ok.length,skipped};
 }
-const api={outcomes,autoOutcome,lastOutcome,syncLeads,setOutcome,leadStatus,leadStatuses,leadDate,filterLeads,exportTable,reactivate,archiveSnapshot,isCallDateHeader,guessField,findPhones,findEmails,detectContinuation,mergeContinuation,batchCandidates,batchProgress,archiveBatch,restoreBatch,promoteBatch,promote,groupExisting,regroupBatch,importGroup,clientGroup,classifyCategory,groupStageKeys,statusStages,ensureStatusStages,migrateStatusStages,stageForGroup,baseStatus,initialStage,commentGroups,classifyComment,importComment,groupedCommit,manualStage,migrateCold,ensureColdStage,ensureProposalStage,acceptIntegrationDeals,ingestIntegration,socialLinks,socialFields,categories,fields,isSales,canImport,upgrade,mapping,preview,commit,distribution,distribute,phone,isCommentHeader,sourceCommentFrom,excelValue,excelNote,sheetBounds,withCellNotes,deriveSourceComment};if(typeof module!=='undefined')module.exports=api;root.LeadModel=api;
+const api={outcomes,autoOutcome,lastOutcome,syncLeads,setOutcome,leadStatus,leadStatuses,leadDate,filterLeads,exportTable,reactivate,archiveSnapshot,isCallDateHeader,guessField,findPhones,findEmails,detectContinuation,mergeContinuation,batchCandidates,batchProgress,archiveBatch,restoreBatch,promoteBatch,promote,groupExisting,regroupBatch,importGroup,clientGroup,classifyCategory,groupStageKeys,statusStages,ensureStatusStages,migrateStatusStages,stageForGroup,baseStatus,initialStage,commentGroups,classifyComment,importComment,groupedCommit,manualStage,migrateCold,ensureColdStage,ensureProposalStage,acceptIntegrationDeals,ingestIntegration,socialLinks,socialLines,socialFields,categories,fields,isSales,canImport,upgrade,mapping,preview,commit,distribution,distribute,phone,isCommentHeader,sourceCommentFrom,excelValue,excelNote,sheetBounds,withCellNotes,deriveSourceComment};if(typeof module!=='undefined')module.exports=api;root.LeadModel=api;
 })(globalThis);
