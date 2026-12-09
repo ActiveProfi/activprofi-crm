@@ -387,6 +387,40 @@ function migrate(db) {
     CREATE INDEX IF NOT EXISTS idx_presale_chat_request ON presale_chat(request_id, id);
   `);
   if (!db.get('SELECT id FROM schema_migrations WHERE id = ?', '010-presale')) db.run('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', '010-presale', new Date().toISOString());
+  // Чаты внутри проекта: внутреннее обсуждение сотрудников и журнал того, что ушло клиенту из проекта.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS project_discussion (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      mentions TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      deleted_at TEXT NOT NULL DEFAULT '',
+      deleted_by TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_project_discussion_project ON project_discussion(project_id, id);
+    CREATE TABLE IF NOT EXISTS project_chat_reads (
+      user_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      last_id INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, project_id)
+    );
+    CREATE TABLE IF NOT EXISTS project_client_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      target TEXT NOT NULL DEFAULT '',
+      subject TEXT NOT NULL DEFAULT '',
+      text TEXT NOT NULL,
+      status TEXT NOT NULL,
+      error TEXT NOT NULL DEFAULT '',
+      at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_project_client_log_project ON project_client_log(project_id, id);
+  `);
+  if (!db.get('SELECT id FROM schema_migrations WHERE id = ?', '011-project-chat')) db.run('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', '011-project-chat', new Date().toISOString());
 }
 
 module.exports = {openDatabase, migrate, SCHEMA};

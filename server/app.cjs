@@ -23,6 +23,7 @@ const {assertExposure, clientIp, cookieIsSecure} = require('./exposure.cjs');
 const {createLoginGuard, LOCK_MESSAGE} = require('./login-guard.cjs');
 const notify = require('./notify.cjs');
 const presale = require('./presale.cjs');
+const projectChat = require('./project-chat.cjs');
 const employees = require('./employees.cjs');
 const {imapSettings, createMailInbox} = require('./imap.cjs');
 
@@ -826,6 +827,30 @@ async function route(req, res, db, cfg) {
       if (error.payload) return send(res, error.status || 400, {error: error.message, ...error.payload});
       throw error;
     }
+  }
+
+  // Чаты проекта: «Обсуждение» (внутреннее) и «Чат с клиентом».
+  const chatMatch = pathname.match(/^\/api\/projects\/([^/]+)\/(chat-summary|discussion|client-chat)(?:\/([^/]+)(?:\/([^/]+))?)?$/);
+  if (chatMatch) {
+    const session = requireUser(db, req);
+    const id = decodeURIComponent(chatMatch[1]);
+    const part = chatMatch[2];
+    const sub = chatMatch[3] ? decodeURIComponent(chatMatch[3]) : '';
+    if (part === 'chat-summary' && !sub && method === 'GET') return send(res, 200, projectChat.summary(db, session.user, id));
+    if (part === 'discussion') {
+      if (!sub && method === 'GET') return send(res, 200, projectChat.discussion(db, session.user, id));
+      if (!sub && method === 'POST') return send(res, 201, projectChat.postDiscussion(db, session.user, id, await readJson(req, 32 * 1024)));
+      if (sub === 'read' && method === 'POST') return send(res, 200, projectChat.markDiscussionRead(db, session.user, id));
+      if (sub && !chatMatch[4] && method === 'DELETE') return send(res, 200, projectChat.deleteDiscussion(db, session.user, id, sub));
+    }
+    if (part === 'client-chat') {
+      const ctx = presaleCtx(db, cfg);
+      if (!sub && method === 'GET') return send(res, 200, projectChat.clientChat(db, session.user, id, ctx));
+      if (sub === 'telegram' && method === 'POST') return send(res, 200, await projectChat.sendTelegram(db, session.user, id, await readJson(req, 32 * 1024), ctx));
+      if (sub === 'mail' && method === 'POST') return send(res, 200, await projectChat.sendMail(db, session.user, id, await readJson(req, 64 * 1024), currentMailer(cfg), ctx));
+      if (sub === 'read' && method === 'POST') return send(res, 200, projectChat.markClientRead(db, session.user, id, ctx));
+    }
+    throw new HttpError(405, 'Метод не поддерживается');
   }
 
   if (pathname === '/api/presale' && method === 'GET') {

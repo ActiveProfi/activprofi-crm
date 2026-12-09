@@ -89,6 +89,8 @@ function canSeeClientChat(db, user, clientId) {
   const client = (state.clients || []).find(item => item.id === clientId);
   if (!client) return false;
   if (actor.role === 'admin' || M.canClient(state, actor, client)) return true;
+  // Руководитель и РП проекта клиента видят его группу прямо из карточки проекта.
+  if (client.project && M.canManage(state, actor, client.project)) return true;
   return db.all('SELECT * FROM presale_requests WHERE client_id = ?', clientId).map(readRow).some(request => {
     const rights = access(state, actor, request);
     return rights.see && rights.open;
@@ -98,7 +100,7 @@ function canSeeClientChat(db, user, clientId) {
 function canLinkClientChat(db, user, clientId) {
   const {state, actor} = snapshot(db, user);
   const client = (state.clients || []).find(item => item.id === clientId);
-  return !!client && (actor.role === 'admin' || (M.has(state, actor, 'presale.assign') && M.canClient(state, actor, client)));
+  return !!client && (actor.role === 'admin' || (M.has(state, actor, 'presale.assign') && M.canClient(state, actor, client)) || (!!client.project && M.canManage(state, actor, client.project)));
 }
 
 function maskPhones(text) {

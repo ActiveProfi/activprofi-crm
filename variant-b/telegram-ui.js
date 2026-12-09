@@ -285,7 +285,7 @@ async function telegramTick() {
   telegramLinked = links;
   telegramBadge(next);
   if (!changed || $('#modal')?.open || document.activeElement?.closest('.tg-compose, .tg-new, .tg-relink')) return;
-  if (page === 'telegram' || page === 'projects' || page === 'overview' || page === 'clients' || (page === 'project' && projectTab === 'telegram')) render();
+  if (page === 'telegram' || page === 'projects' || page === 'overview' || page === 'clients') render();
 }
 
 document.addEventListener('click', event => {
