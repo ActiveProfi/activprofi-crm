@@ -37,15 +37,15 @@ function pcBase() {
 function projectDiscussionView() {
   const old = (state.messages || []).filter(item => item.projectId === projectId);
   const legacy = old.length ? `<details class="pc-legacy"><summary>Старые обсуждения по задачам (${old.length})</summary>${typeof discussionView === 'function' ? discussionView() : ''}</details>` : '';
-  return `<section class="panel pc-panel" id="project-discussion"><div class="panel-head"><h2>Обсуждение проекта</h2></div>
-    <p class="pc-internal"><b>Только для сотрудников.</b> Это сообщение не уйдёт клиенту ни в Telegram, ни на почту. Видят администратор, руководитель, проджект, участники проекта и исполнители его задач.</p>
+  return `<section class="panel pc-panel" id="project-discussion"><div class="panel-head"><h2>Внутренний чат сотрудников</h2></div>
+    <p class="pc-internal"><b>Только для сотрудников, клиент не видит, никуда не отправляется.</b> Переписка хранится только в CRM. Видят администратор, руководитель, проджект, участники проекта и исполнители его задач.</p>
     <div id="pc-discussion-host"><p class="muted">Загрузка обсуждения…</p></div>${legacy}</section>`;
 }
 
 function pcDiscussionFeed(data) {
   return data.messages.length
     ? data.messages.map(item => `<article class="pc-msg ${item.mine ? 'mine' : ''}"><div class="pc-msg-head"><strong>${esc(item.author)}</strong>${item.roleLabel ? `<span class="pc-role">${esc(item.roleLabel)}</span>` : ''}<time>${esc(pcWhen(item.at))}</time>${item.canDelete ? `<button type="button" class="link pc-del" data-pc="delete" data-id="${item.id}" aria-label="Удалить сообщение">удалить</button>` : ''}</div><p>${pcText(item.text, data.people)}</p></article>`).join('')
-    : '<p class="muted pc-empty">Сообщений пока нет. Напишите первое — его увидит только команда проекта.</p>';
+    : '<p class="muted pc-empty">Пока сообщений нет — напишите первым. Сообщение увидит только команда проекта.</p>';
 }
 
 function pcDiscussionHtml(data) {
@@ -191,6 +191,8 @@ async function pcLoadClient(keep) {
 // ---------- Общее ----------
 
 async function projectChatHydrate() {
+  pcLkRefresh().catch(() => {});
+  if (page === 'team-chat') { pcState.sig = {discussion: '', client: ''}; pcState.statusSig = undefined; await pcLoadDiscussion(false); return; }
   if (page !== 'project') return;
   pcState.sig = {discussion: '', client: ''};
   pcState.statusSig = undefined;
@@ -204,7 +206,10 @@ async function projectChatHydrate() {
 }
 
 async function pcPoll() {
-  if (!state || page !== 'project' || document.hidden || $('#modal')?.open) return;
+  if (!state || document.hidden || $('#modal')?.open) return;
+  if (page === 'team-chat') { if ($('#pc-discussion-host #pc-feed')) await pcLoadDiscussion(true); return; }
+  if (page === 'overview' || page === 'presale') { await pcLkRefresh(true); return; }
+  if (page !== 'project') return;
   if (projectTab === 'discussions' && $('#pc-discussion-host #pc-feed')) await pcLoadDiscussion(true);
   else if (projectTab === 'clientchat' && $('#pc-client-host #pc-client-feed')) await pcLoadClient(true);
 }
@@ -214,6 +219,7 @@ document.addEventListener('click', event => {
   if (!button) return;
   event.preventDefault();
   const kind = button.dataset.pc;
+  if (kind === 'open-chat') { pcOpenChat(button.dataset.id, button.dataset.full === '1'); return; }
   if (kind === 'mention') {
     const box = $('#pc-discussion-form textarea');
     if (!box) return;
@@ -289,3 +295,67 @@ document.addEventListener('submit', event => {
 });
 
 setInterval(() => { pcPoll().catch(() => {}); }, 6000);
+
+// ---------- Блок «Сообщения по проектам» в личном кабинете ----------
+
+const pcLk = {data: null, sig: ''};
+
+function pcLkHtml(data) {
+  const items = (data && data.items) || [];
+  const rows = items.map(item => `<button type="button" class="pc-lk-row" data-pc="open-chat" data-id="${esc(item.projectId)}" data-full="${item.fullProject ? '1' : '0'}">
+      <span class="pc-lk-main"><strong>${esc(item.title)}</strong>${item.mentioned ? '<span class="pc-lk-mention">вас упомянули</span>' : ''}<span class="pc-lk-text"><b>${esc(item.author)}:</b> ${esc(item.preview)}</span></span>
+      <span class="pc-lk-side"><time>${esc(pcWhen(item.at))}</time><b class="pc-lk-count" title="Непрочитанных сообщений">${item.unread}</b></span></button>`).join('');
+  return `<section class="panel pc-lk" id="pc-lk"><div class="panel-head"><h2>Сообщения по проектам${data && data.total ? ` <b class="tg-count">${data.total}</b>` : ''}</h2><small class="muted">Внутренний чат сотрудников</small></div>
+    ${rows || '<p class="muted pc-lk-empty">Новых сообщений во внутренних чатах проектов нет.</p>'}</section>`;
+}
+
+function pcLkMount() {
+  if (!state || !(page === 'overview' || page === 'presale')) return;
+  const app = $('#app');
+  if (!app) return;
+  let host = $('#pc-lk-host');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'pc-lk-host';
+    app.insertBefore(host, app.firstChild);
+  }
+  host.innerHTML = pcLkHtml(pcLk.data);
+}
+
+async function pcLkRefresh(keep) {
+  if (!state) return;
+  const data = await pcApi('/api/project-chat/inbox').catch(() => null);
+  if (!data) return;
+  const sig = JSON.stringify(data);
+  const changed = sig !== pcLk.sig;
+  pcLk.data = data;
+  pcLk.sig = sig;
+  pcLkBadge(data.total);
+  if (page === 'overview' || page === 'presale') {
+    if (!keep || changed || !$('#pc-lk')) pcLkMount();
+  }
+}
+
+function pcLkBadge(total) {
+  const button = document.querySelector('#sidebar [data-go="overview"]');
+  if (!button) return;
+  let badge = button.querySelector('.pc-lk-nav');
+  if (!total) { badge?.remove(); return; }
+  if (!badge) { badge = document.createElement('b'); badge.className = 'tg-count pc-lk-nav'; button.appendChild(badge); }
+  badge.textContent = String(total);
+}
+
+function pcOpenChat(id, full) {
+  projectId = id;
+  if (full) { projectTab = 'discussions'; go('project'); }
+  else go('team-chat');
+}
+
+function pcTeamChatPage() {
+  return `<div class="page-head"><div><h1>Внутренний чат сотрудников</h1><p>Переписка команды по проекту. Только для сотрудников, клиент не видит, никуда не отправляется.</p></div></div>
+    <section class="panel pc-panel" id="project-discussion"><div id="pc-discussion-host"><p class="muted">Загрузка чата…</p></div></section>`;
+}
+
+function pcDashBanner(p) {
+  return `<section class="pc-dash-banner"><div><b>Внутренний чат сотрудников</b><span>Только для сотрудников, клиент не видит, никуда не отправляется.</span></div><button type="button" class="btn primary" data-action="project-tab" data-id="discussions">Открыть внутренний чат</button></section>`;
+}

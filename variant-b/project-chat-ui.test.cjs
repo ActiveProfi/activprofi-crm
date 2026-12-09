@@ -18,9 +18,9 @@ function load() {
   return sandbox;
 }
 
-test('project tabs are «Обсуждение» and «Чат с клиентом», wired into the page', () => {
+test('project tabs are «Внутренний чат (сотрудники)» and «Чат с клиентом», wired into the page', () => {
   const app = read('app.js');
-  assert.match(app, /\['discussions','Обсуждение'\],\['clientchat','Чат с клиентом'\]/);
+  assert.match(app, /\['discussions','Внутренний чат \(сотрудники\)'\],\['clientchat','Чат с клиентом'\]/);
   assert.match(app, /clientchat:\(typeof projectClientChatView==='function'/);
   assert.match(app, /projectChatHydrate/);
   assert.match(app, /if\(projectTab==='telegram'\)projectTab='clientchat'/, 'старые ссылки на вкладку Telegram работают');
@@ -34,7 +34,7 @@ test('project tabs are «Обсуждение» and «Чат с клиентом
 test('discussion screen says it is internal and escapes text, highlights only real participants', () => {
   const g = load();
   assert.match(g.projectDiscussionView(), /Только для сотрудников/);
-  assert.match(g.projectDiscussionView(), /не уйдёт клиенту/);
+  assert.match(g.projectDiscussionView(), /клиент не видит, никуда не отправляется/);
   const html = g.pcDiscussionHtml({
     messages: [{id: 1, author: 'Лидия', roleLabel: 'Проджект', text: '<img src=x onerror=alert(1)> @denis и @nobody', at: '2026-12-09T10:00:00Z', mine: false, canDelete: true, mentions: []}],
     people: [{id: 'dev', login: 'denis', name: 'Денис', roleLabel: 'Разработчик'}, {id: 'me', login: 'me', name: 'Я', roleLabel: ''}],

@@ -362,3 +362,77 @@ test('client replies by email appear in the project feed', async () => {
     fs.rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test('LK block «Сообщения по проектам»: unread per project, mentions, read on opening, rights on server', async () => {
+  const {app, dir} = await boot();
+  try {
+    const c = await logins(app.port);
+    const inbox = async who => (await request(app.port, 'GET', '/api/project-chat/inbox', {cookie: c[who]})).json;
+    assert.equal((await request(app.port, 'GET', '/api/project-chat/inbox')).status, 401);
+    assert.equal((await inbox('admin')).total, 0);
+
+    // Лидия (руководитель p1) пишет Егору (@egor, исполнитель задачи) и просто команде.
+    assert.equal((await request(app.port, 'POST', '/api/projects/p1/discussion', {cookie: c.lead, body: {text: 'Коллеги, план на неделю'}})).status, 201);
+    assert.equal((await request(app.port, 'POST', '/api/projects/p1/discussion', {cookie: c.lead, body: {text: '@egor проверь экран записи'}})).status, 201);
+
+    const admin = await inbox('admin');
+    assert.equal(admin.total, 2);
+    assert.equal(admin.items[0].title, 'Студия массажа');
+    assert.equal(admin.items[0].author, 'Лидия');
+    assert.equal(admin.items[0].unread, 2);
+    assert.equal(admin.items[0].mentioned, false);
+    assert.match(admin.items[0].preview, /проверь экран/);
+    assert.equal(admin.items[0].fullProject, true);
+
+    const egor = await inbox('dev2');
+    assert.equal(egor.total, 2);
+    assert.equal(egor.mentioned, undefined);
+    assert.equal(egor.items[0].mentioned, true, 'пометка «вас упомянули»');
+    assert.equal((await inbox('lead')).total, 0, 'свои сообщения не считаются');
+    assert.equal((await inbox('dev3')).total, 0, 'чужой проект не показывается');
+    assert.equal((await inbox('sales')).total, 0);
+
+    // Открытие вкладки отмечает прочитанным.
+    assert.equal((await request(app.port, 'POST', '/api/projects/p1/discussion/read', {cookie: c.admin})).status, 200);
+    assert.equal((await inbox('admin')).total, 0);
+    assert.equal((await inbox('dev2')).total, 2, 'у других остаётся');
+
+    // Удалённое сообщение не считается.
+    const list = await request(app.port, 'GET', '/api/projects/p1/discussion', {cookie: c.lead});
+    const second = list.json.messages.at(-1).id;
+    assert.equal((await request(app.port, 'DELETE', '/api/projects/p1/discussion/' + second, {cookie: c.lead})).status, 200);
+    assert.equal((await inbox('dev2')).total, 1);
+
+    // Чужая роль без проекта ничего не видит, доступ к самому чату проверяет сервер.
+    assert.equal((await request(app.port, 'GET', '/api/projects/p2/discussion', {cookie: c.dev3})).status, 403);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('presale listed as project member can use the internal chat, and a mentioned outsider can reply', async () => {
+  const {app, dir} = await boot();
+  try {
+    const c = await logins(app.port);
+    // presale-test входит в участники p1 (как на проде), но у роли нет права на раздел «Проекты».
+    const db = openDatabase(path.join(dir, 'crm.sqlite'));
+    const state = store.load(db);
+    state.projects.find(p => p.id === 'p1').members.push('ps');
+    store.save(db, state);
+    db.close();
+    assert.equal((await request(app.port, 'GET', '/api/projects/p1/discussion', {cookie: c.ps})).status, 200);
+    assert.equal((await request(app.port, 'POST', '/api/projects/p1/discussion', {cookie: c.ps, body: {text: 'Вопрос по ТЗ от пресейла'}})).status, 201);
+    const lead = (await request(app.port, 'GET', '/api/project-chat/inbox', {cookie: c.lead})).json;
+    assert.equal(lead.total, 1);
+    assert.equal(lead.items[0].author, 'Пётр');
+    const ps = (await request(app.port, 'GET', '/api/project-chat/inbox', {cookie: c.ps})).json;
+    assert.equal(ps.total, 0);
+
+    // Глеб не участник: чат ему закрыт, пока его не упомянули.
+    assert.equal((await request(app.port, 'GET', '/api/projects/p1/discussion', {cookie: c.dev3})).status, 403);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});

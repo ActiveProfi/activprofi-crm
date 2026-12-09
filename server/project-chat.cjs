@@ -34,11 +34,25 @@ function projectOf(state, id) {
 
 // Внутреннее обсуждение: админ, все, кто видит проект (руководитель, РП, участники, роли с общим доступом)
 // и исполнители задач этого проекта.
-function discussionAccess(state, user, project) {
+function discussionAccess(db, state, user, project) {
   if (!user || user.active === false) return false;
   if (user.role === 'admin') return true;
+  // Участник проекта (руководитель, проджект, участник) или исполнитель задач проекта — даже если роль не видит раздел «Проекты».
+  if (isParticipant(state, user, project)) return true;
   if (M.canProject(state, user, project.id)) return true;
-  return (state.tasks || []).some(task => task.projectId === project.id && task.assigneeId === user.id) && M.has(state, user, 'projects.view');
+  // Тот, кого упомянули через @логин в этом чате, может прочитать ответ.
+  return wasMentioned(db, project.id, user.id);
+}
+
+// Проект, где сотрудник участник: руководитель, проджект, участник или исполнитель задач.
+function isParticipant(state, user, project) {
+  if (project.leaderId === user.id || project.pmId === user.id || (project.members || []).includes(user.id)) return true;
+  return (state.tasks || []).some(task => task.projectId === project.id && task.assigneeId === user.id);
+}
+
+function wasMentioned(db, projectId, userId) {
+  const rows = db.all("SELECT project_id, mentions FROM project_discussion WHERE deleted_at = '' AND mentions != ''");
+  return rows.some(row => row.project_id === projectId && String(row.mentions).split(',').includes(userId));
 }
 
 function clientsOf(state, project) {
@@ -80,7 +94,7 @@ function participants(db, state, project) {
   return (state.users || []).filter(user => {
     const row = table.get(user.id);
     if (user.active === false || (row && row.active === 0)) return false;
-    return discussionAccess(state, user, project);
+    return discussionAccess(db, state, user, project);
   }).map(user => ({id: user.id, name: user.name || '', login: (table.get(user.id)?.login || user.login || ''), role: user.role, roleLabel: M.roles[user.role] || user.role}));
 }
 
@@ -127,7 +141,7 @@ function publicDiscussion(db, state, actor, project, people) {
 
 function discussion(db, user, projectId) {
   const {state, actor, project} = readState(db, user, projectId);
-  if (!discussionAccess(state, actor, project)) throw new HttpError(403, 'Обсуждение проекта вам недоступно');
+  if (!discussionAccess(db, state, actor, project)) throw new HttpError(403, 'Обсуждение проекта вам недоступно');
   const people = participants(db, state, project);
   return {
     project: {id: project.id, title: project.title},
@@ -143,7 +157,7 @@ function postDiscussion(db, user, projectId, body) {
   let notified = [];
   const result = db.transaction(() => {
     const {state, actor, project} = readState(db, user, projectId);
-    if (!discussionAccess(state, actor, project)) throw new HttpError(403, 'Писать в обсуждение проекта вам нельзя');
+    if (!discussionAccess(db, state, actor, project)) throw new HttpError(403, 'Писать в обсуждение проекта вам нельзя');
     if (!text) throw new HttpError(400, 'Введите сообщение');
     if (text.length > DISCUSSION_MAX) throw new HttpError(400, 'Сообщение длиннее ' + DISCUSSION_MAX + ' символов');
     const people = participants(db, state, project);
@@ -161,7 +175,7 @@ function postDiscussion(db, user, projectId, body) {
 
 function deleteDiscussion(db, user, projectId, messageId) {
   const {state, actor, project} = readState(db, user, projectId);
-  if (!discussionAccess(state, actor, project)) throw new HttpError(403, 'Обсуждение проекта вам недоступно');
+  if (!discussionAccess(db, state, actor, project)) throw new HttpError(403, 'Обсуждение проекта вам недоступно');
   const row = db.get('SELECT * FROM project_discussion WHERE id = ? AND project_id = ? AND deleted_at = \'\'', Number(messageId), project.id);
   if (!row) throw new HttpError(404, 'Сообщение не найдено');
   if (row.user_id !== actor.id && actor.role !== 'admin') throw new HttpError(403, 'Удалить сообщение может автор или администратор');
@@ -171,15 +185,46 @@ function deleteDiscussion(db, user, projectId, messageId) {
 
 function markDiscussionRead(db, user, projectId) {
   const {state, actor, project} = readState(db, user, projectId);
-  if (!discussionAccess(state, actor, project)) throw new HttpError(403, 'Обсуждение проекта вам недоступно');
+  if (!discussionAccess(db, state, actor, project)) throw new HttpError(403, 'Обсуждение проекта вам недоступно');
   const last = Number(db.get('SELECT MAX(id) AS id FROM project_discussion WHERE project_id = ?', project.id)?.id || 0);
   db.run('INSERT INTO project_chat_reads (user_id, project_id, last_id) VALUES (?, ?, ?) ON CONFLICT(user_id, project_id) DO UPDATE SET last_id = excluded.last_id', actor.id, project.id, last);
   return {unread: 0};
 }
 
+// Блок «Сообщения по проектам» в личном кабинете.
+// Непрочитанные: все новые сообщения внутреннего чата в проектах, где сотрудник участник (или админ — по всем проектам),
+// плюс сообщения с его @упоминанием в любом проекте, где у него есть доступ к чату.
+function inbox(db, user) {
+  const {state, actor} = snapshot(db, user);
+  const names = new Map((state.users || []).map(item => [item.id, item.name || 'Сотрудник']));
+  const items = [];
+  for (const project of state.projects || []) {
+    const access = discussionAccess(db, state, actor, project);
+    if (!access) continue;
+    const all = actor.role === 'admin' || isParticipant(state, actor, project);
+    const rows = db.all("SELECT id, user_id, text, mentions, created_at FROM project_discussion WHERE project_id = ? AND id > ? AND user_id != ? AND deleted_at = '' ORDER BY id", project.id, lastRead(db, actor.id, project.id), actor.id)
+      .filter(row => all || String(row.mentions || '').split(',').includes(actor.id));
+    if (!rows.length) continue;
+    const last = rows[rows.length - 1];
+    const mentioned = rows.some(row => String(row.mentions || '').split(',').includes(actor.id));
+    items.push({
+      projectId: project.id,
+      title: project.title || 'Проект',
+      unread: rows.length,
+      mentioned,
+      author: names.get(last.user_id) || 'Сотрудник',
+      preview: String(last.text || '').replace(/\s+/g, ' ').slice(0, 140),
+      at: last.created_at,
+      fullProject: M.canProject(state, actor, project.id),
+    });
+  }
+  items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  return {total: items.reduce((sum, item) => sum + item.unread, 0), projects: items.length, items};
+}
+
 function summary(db, user, projectId) {
   const {state, actor, project} = readState(db, user, projectId);
-  return {discussionUnread: discussionAccess(state, actor, project) ? unreadCount(db, actor.id, project.id) : 0, discussion: discussionAccess(state, actor, project), client: clientRights(state, actor, project).see};
+  return {discussionUnread: discussionAccess(db, state, actor, project) ? unreadCount(db, actor.id, project.id) : 0, discussion: discussionAccess(db, state, actor, project), client: clientRights(state, actor, project).see};
 }
 
 // ---------- Чат с клиентом ----------
@@ -329,4 +374,4 @@ function markClientRead(db, user, projectId, ctx = {}) {
   return {ok: true};
 }
 
-module.exports = {discussion, postDiscussion, deleteDiscussion, markDiscussionRead, summary, clientChat, sendTelegram, sendMail, markClientRead, discussionAccess, clientRights, mentionsIn};
+module.exports = {discussion, postDiscussion, deleteDiscussion, markDiscussionRead, summary, clientChat, sendTelegram, sendMail, markClientRead, discussionAccess, clientRights, mentionsIn, inbox};

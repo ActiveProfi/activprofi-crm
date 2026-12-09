@@ -6,6 +6,7 @@ function screenKey(s){
  const p=s.page||'overview';
  if(p==='project')return ['project',s.projectId||'',s.projectTab||'',s.docTask||''].join('|');
  if(p==='project-roadmap')return ['project-roadmap',s.projectId||''].join('|');
+ if(p==='team-chat')return ['team-chat',s.projectId||''].join('|');
  if(p==='leads')return ['leads',s.leadCategory||'',s.leadBatchId||''].join('|');
  if(p==='clients')return ['clients',s.selected||''].join('|');
  if(p==='inbox')return ['inbox',s.inboxId||''].join('|');
@@ -26,7 +27,7 @@ function decide(prev,next){
 // Экран вложенный, если на нём нужна кнопка «← Назад».
 function isNested(s,drill){
  const p=s.page;
- if(p==='project'||p==='project-roadmap')return true;
+ if(p==='project'||p==='project-roadmap'||p==='team-chat')return true;
  if(p==='leads')return !!s.leadBatchId;
  if(p==='clients')return !!drill;
  return false;
@@ -36,6 +37,7 @@ function parentOf(s,client){
  const p=s.page;
  if(p==='project')return {page:'projects',docTask:''};
  if(p==='project-roadmap')return {page:'roadmap'};
+ if(p==='team-chat')return {page:'overview'};
  if(p==='leads'&&s.leadBatchId)return {leadBatchId:''};
  if(p==='clients'){if(client?.batchId&&client.inLeadBase!==false)return {page:'leads',leadBatchId:client.batchId};return {page:'overview'}}
  return {page:'overview'};
@@ -45,6 +47,7 @@ function hashFor(s){
  const p=s.page||'overview';
  if(p==='project')return '#project/'+enc(s.projectId||'')+(s.projectTab&&s.projectTab!=='dashboard'?'/'+enc(s.projectTab):'');
  if(p==='project-roadmap')return '#project-roadmap/'+enc(s.projectId||'');
+ if(p==='team-chat')return '#team-chat/'+enc(s.projectId||'');
  if(p==='leads')return '#leads'+(s.leadBatchId?'/'+enc(s.leadBatchId):'');
  if(p==='clients')return '#clients'+(s.selected?'/'+enc(s.selected):'');
  return '#'+p;
@@ -55,6 +58,7 @@ function parseHash(h){
  const [page,a,b]=parts,out={page};
  if(page==='project'){out.projectId=a||'';if(b)out.projectTab=b}
  else if(page==='project-roadmap')out.projectId=a||'';
+ else if(page==='team-chat')out.projectId=a||'';
  else if(page==='leads'&&a)out.leadBatchId=a;
  else if(page==='clients'&&a)out.selected=a;
  return out;

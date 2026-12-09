@@ -829,6 +829,11 @@ async function route(req, res, db, cfg) {
     }
   }
 
+  if (pathname === '/api/project-chat/inbox' && method === 'GET') {
+    const session = requireUser(db, req);
+    return send(res, 200, projectChat.inbox(db, session.user));
+  }
+
   // Чаты проекта: «Обсуждение» (внутреннее) и «Чат с клиентом».
   const chatMatch = pathname.match(/^\/api\/projects\/([^/]+)\/(chat-summary|discussion|client-chat)(?:\/([^/]+)(?:\/([^/]+))?)?$/);
   if (chatMatch) {
