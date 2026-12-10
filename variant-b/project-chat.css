@@ -77,3 +77,6 @@
 .pc-gc-notice{color:#0b6b3a;background:#e8f6ee;border:1px solid #b6e0c6;border-radius:8px;padding:8px 10px}
 .pc-gc-connected{background:#eef6f8;border-left:4px solid #00858e;border-radius:8px;padding:8px 12px;margin-bottom:10px}
 .pc-gc-compact .pc-gc-row{margin:0}
+.pc-gc-recent li{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.pc-gc-recent .tg-pick{display:inline-block;width:auto;margin:0;min-height:36px}
+.pc-gc .btn[disabled]{opacity:.5;cursor:not-allowed;filter:grayscale(.4)}
