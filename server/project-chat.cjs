@@ -194,32 +194,93 @@ function markDiscussionRead(db, user, projectId) {
 // Блок «Сообщения по проектам» в личном кабинете.
 // Непрочитанные: все новые сообщения внутреннего чата в проектах, где сотрудник участник (или админ — по всем проектам),
 // плюс сообщения с его @упоминанием в любом проекте, где у него есть доступ к чату.
-function inbox(db, user) {
+// Блок «Мои сообщения» в личном кабинете.
+// «Для вас сообщение без ответа»:
+//  - внутренний чат сотрудников: чужое сообщение в проекте, где сотрудник участник (админ — во всех проектах),
+//    или сообщение с его @упоминанием; после него сотрудник сам в этом чате ещё не писал;
+//  - чат с клиентом (если он сотруднику доступен): сообщение клиента из Telegram-группы проекта или письмо клиента,
+//    после которого сотрудник сам клиенту в этом проекте ещё не отвечал.
+// Прочтение (открытие чата) отметку не снимает — снимает только собственный ответ в этом чате.
+const SERVICE_TEXT = 'Сообщение без текста';
+
+function internalPending(db, state, actor, project) {
+  if (!discussionAccess(db, state, actor, project)) return [];
+  const all = actor.role === 'admin' || isParticipant(state, actor, project);
+  const lastOwn = Number(db.get("SELECT MAX(id) AS id FROM project_discussion WHERE project_id = ? AND user_id = ? AND deleted_at = ''", project.id, actor.id)?.id || 0);
+  return db.all("SELECT id, user_id, text, mentions, created_at FROM project_discussion WHERE project_id = ? AND id > ? AND user_id != ? AND deleted_at = '' ORDER BY id", project.id, lastOwn, actor.id)
+    .filter(row => all || String(row.mentions || '').split(',').includes(actor.id))
+    .map(row => ({id: String(row.id), userId: row.user_id, text: row.text, at: row.created_at, mentioned: String(row.mentions || '').split(',').includes(actor.id)}));
+}
+
+function clientPending(db, state, actor, project) {
+  const rights = clientRights(state, actor, project);
+  if (!rights.see) return [];
+  const events = [];
+  const chats = new Set();
+  const own = db.get("SELECT chat_id FROM telegram_links WHERE scope = 'project' AND project_id = ?", project.id);
+  if (own) chats.add(String(own.chat_id));
+  for (const client of clientsOf(state, project)) {
+    const link = db.get("SELECT chat_id FROM telegram_links WHERE scope = 'client' AND project_id = ?", client.id);
+    if (link) chats.add(String(link.chat_id));
+  }
+  for (const chatId of chats) {
+    for (const row of db.all('SELECT id, crm_user_id, tg_name, text, sent_at FROM telegram_messages WHERE chat_id = ? ORDER BY id', chatId)) {
+      if (!row.crm_user_id && String(row.text || '').trim() === SERVICE_TEXT) continue;
+      events.push({id: 'tg-' + row.id, at: row.sent_at, fromClient: !row.crm_user_id, mine: row.crm_user_id === actor.id, author: row.crm_user_id ? '' : (row.tg_name || 'Клиент'), text: row.text});
+    }
+  }
+  if (rights.mail) {
+    for (const item of mailFeed(state, project)) {
+      if (item.status === 'draft') continue;
+      const raw = (state.externalMessages || []).find(message => message.id === item.id);
+      events.push({id: 'mail-' + item.id, at: item.at, fromClient: item.direction === 'in', mine: item.direction === 'out' && raw?.authorId === actor.id, author: item.direction === 'in' ? (item.author || 'Клиент') : '', text: item.subject ? item.subject + ' — ' + item.text : item.text});
+    }
+  }
+  events.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  let lastMine = -1;
+  events.forEach((event, index) => { if (event.mine) lastMine = index; });
+  return events.slice(lastMine + 1).filter(event => event.fromClient);
+}
+
+function inbox(db, user, ctx = {}) {
   const {state, actor} = snapshot(db, user);
   const names = new Map((state.users || []).map(item => [item.id, item.name || 'Сотрудник']));
   const items = [];
   for (const project of state.projects || []) {
-    const access = discussionAccess(db, state, actor, project);
-    if (!access) continue;
-    const all = actor.role === 'admin' || isParticipant(state, actor, project);
-    const rows = db.all("SELECT id, user_id, text, mentions, created_at FROM project_discussion WHERE project_id = ? AND id > ? AND user_id != ? AND deleted_at = '' ORDER BY id", project.id, lastRead(db, actor.id, project.id), actor.id)
-      .filter(row => all || String(row.mentions || '').split(',').includes(actor.id));
-    if (!rows.length) continue;
-    const last = rows[rows.length - 1];
-    const mentioned = rows.some(row => String(row.mentions || '').split(',').includes(actor.id));
-    items.push({
-      projectId: project.id,
-      title: project.title || 'Проект',
-      unread: rows.length,
-      mentioned,
-      author: names.get(last.user_id) || 'Сотрудник',
-      preview: String(last.text || '').replace(/\s+/g, ' ').slice(0, 140),
-      at: last.created_at,
-      fullProject: M.canProject(state, actor, project.id),
-    });
+    const title = (project.title || 'Проект').trim();
+    const internal = internalPending(db, state, actor, project);
+    if (internal.length) {
+      const first = internal[0];
+      const last = internal[internal.length - 1];
+      items.push({
+        projectId: project.id, title, chat: 'internal', chatLabel: 'Внутренний чат (сотрудники)',
+        unanswered: internal.length,
+        mentioned: internal.some(row => row.mentioned),
+        author: names.get(first.userId) || 'Сотрудник',
+        preview: String(first.text || '').replace(/\s+/g, ' ').slice(0, 140),
+        at: last.at,
+        messageId: first.id,
+        fullProject: M.canProject(state, actor, project.id),
+      });
+    }
+    const client = clientPending(db, state, actor, project);
+    if (client.length) {
+      const first = client[0];
+      const last = client[client.length - 1];
+      items.push({
+        projectId: project.id, title, chat: 'client', chatLabel: 'Чат с клиентом',
+        unanswered: client.length,
+        mentioned: false,
+        author: first.author || 'Клиент',
+        preview: String(first.text || '').replace(/\s+/g, ' ').slice(0, 140),
+        at: last.at,
+        messageId: first.id,
+        fullProject: M.canProject(state, actor, project.id),
+      });
+    }
   }
   items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
-  return {total: items.reduce((sum, item) => sum + item.unread, 0), projects: items.length, items};
+  return {total: items.reduce((sum, item) => sum + item.unanswered, 0), projects: new Set(items.map(item => item.projectId)).size, items};
 }
 
 function summary(db, user, projectId) {

@@ -379,9 +379,10 @@ test('LK block «Сообщения по проектам»: unread per project,
     assert.equal(admin.total, 2);
     assert.equal(admin.items[0].title, 'Студия массажа');
     assert.equal(admin.items[0].author, 'Лидия');
-    assert.equal(admin.items[0].unread, 2);
+    assert.equal(admin.items[0].unanswered, 2);
+    assert.equal(admin.items[0].chat, 'internal');
     assert.equal(admin.items[0].mentioned, false);
-    assert.match(admin.items[0].preview, /проверь экран/);
+    assert.match(admin.items[0].preview, /план на неделю/, 'показываем первое сообщение без ответа — к нему ведёт клик');
     assert.equal(admin.items[0].fullProject, true);
 
     const egor = await inbox('dev2');
@@ -392,16 +393,19 @@ test('LK block «Сообщения по проектам»: unread per project,
     assert.equal((await inbox('dev3')).total, 0, 'чужой проект не показывается');
     assert.equal((await inbox('sales')).total, 0);
 
-    // Открытие вкладки отмечает прочитанным.
+    // Прочтение (открытие вкладки) отметку «без ответа» не снимает.
     assert.equal((await request(app.port, 'POST', '/api/projects/p1/discussion/read', {cookie: c.admin})).status, 200);
+    assert.equal((await inbox('admin')).total, 2, 'прочитал, но не ответил — остаётся');
+    // Снимает только собственный ответ в этом чате.
+    assert.equal((await request(app.port, 'POST', '/api/projects/p1/discussion', {cookie: c.admin, body: {text: 'Ответ администратора'}})).status, 201);
     assert.equal((await inbox('admin')).total, 0);
-    assert.equal((await inbox('dev2')).total, 2, 'у других остаётся');
+    assert.equal((await inbox('dev2')).total, 3, 'у других остаётся, плюс ответ админа');
 
     // Удалённое сообщение не считается.
     const list = await request(app.port, 'GET', '/api/projects/p1/discussion', {cookie: c.lead});
-    const second = list.json.messages.at(-1).id;
+    const second = list.json.messages.filter(item => item.author === 'Лидия').at(-1).id;
     assert.equal((await request(app.port, 'DELETE', '/api/projects/p1/discussion/' + second, {cookie: c.lead})).status, 200);
-    assert.equal((await inbox('dev2')).total, 1);
+    assert.equal((await inbox('dev2')).total, 2);
 
     // Чужая роль без проекта ничего не видит, доступ к самому чату проверяет сервер.
     assert.equal((await request(app.port, 'GET', '/api/projects/p2/discussion', {cookie: c.dev3})).status, 403);
@@ -431,6 +435,35 @@ test('presale listed as project member can use the internal chat, and a mentione
 
     // Глеб не участник: чат ему закрыт, пока его не упомянули.
     assert.equal((await request(app.port, 'GET', '/api/projects/p1/discussion', {cookie: c.dev3})).status, 403);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('LK «Мои сообщения»: client chat — client message without our reply; cleared after we reply in that chat', async () => {
+  const {app, dir} = await boot();
+  try {
+    const c = await logins(app.port);
+    const inbox = async who => (await request(app.port, 'GET', '/api/project-chat/inbox', {cookie: c[who]})).json;
+    const db = openDatabase(path.join(dir, 'crm.sqlite'));
+    db.run("INSERT INTO telegram_chats (chat_id, title, username, chat_type, updated_at) VALUES ('-100777', 'Группа с клиентом', '', 'supergroup', '2026-12-10T00:00:00Z')");
+    db.run("INSERT INTO telegram_links (scope, project_id, chat_id) VALUES ('project', 'p1', '-100777')");
+    const put = (mid, crm, name, text, at) => db.run('INSERT INTO telegram_messages (chat_id, message_id, tg_user_id, tg_username, tg_name, crm_user_id, text, kind, file_id, file_name, reply_to, edited, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)', '-100777', mid, '', '', name, crm, text, 'text', '', '', '', at);
+    put('901', '', 'Group', 'Сообщение без текста', '2026-12-10T01:00:00Z');
+    put('902', '', 'Анна', 'Когда будет готов макет?', '2026-12-10T02:00:00Z');
+    db.close();
+    const lead = await inbox('lead');
+    const clientItems = lead.items.filter(item => item.chat === 'client');
+    assert.equal(clientItems.length, 1, 'служебное «Сообщение без текста» не считается');
+    assert.equal(clientItems[0].unanswered, 1);
+    assert.equal(clientItems[0].messageId, 'tg-2');
+    assert.match(clientItems[0].preview, /макет/);
+
+    // Ответ руководителя клиенту через CRM.
+    const sent = await request(app.port, 'POST', '/api/projects/p1/client-chat/telegram', {cookie: c.lead, body: {chatId: '-100777', confirmTo: 'группа «Группа с клиентом»', text: 'Макет будет в пятницу'}});
+    assert.equal(sent.status, 200, JSON.stringify(sent.json.error));
+    assert.equal((await inbox('lead')).items.filter(item => item.chat === 'client').length, 0);
   } finally {
     await app.close();
     fs.rmSync(dir, {recursive: true, force: true});

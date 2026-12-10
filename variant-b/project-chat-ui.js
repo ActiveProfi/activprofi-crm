@@ -44,7 +44,7 @@ function projectDiscussionView() {
 
 function pcDiscussionFeed(data) {
   return data.messages.length
-    ? data.messages.map(item => `<article class="pc-msg ${item.mine ? 'mine' : ''}"><div class="pc-msg-head"><strong>${esc(item.author)}</strong>${item.roleLabel ? `<span class="pc-role">${esc(item.roleLabel)}</span>` : ''}<time>${esc(pcWhen(item.at))}</time>${item.canDelete ? `<button type="button" class="link pc-del" data-pc="delete" data-id="${item.id}" aria-label="Удалить сообщение">удалить</button>` : ''}</div><p>${pcText(item.text, data.people)}</p></article>`).join('')
+    ? data.messages.map(item => `<article class="pc-msg ${item.mine ? 'mine' : ''}" data-pc-msg="${esc(String(item.id))}"><div class="pc-msg-head"><strong>${esc(item.author)}</strong>${item.roleLabel ? `<span class="pc-role">${esc(item.roleLabel)}</span>` : ''}<time>${esc(pcWhen(item.at))}</time>${item.canDelete ? `<button type="button" class="link pc-del" data-pc="delete" data-id="${item.id}" aria-label="Удалить сообщение">удалить</button>` : ''}</div><p>${pcText(item.text, data.people)}</p></article>`).join('')
     : '<p class="muted pc-empty">Пока сообщений нет — напишите первым. Сообщение увидит только команда проекта.</p>';
 }
 
@@ -83,6 +83,7 @@ async function pcLoadDiscussion(keep) {
   if (keep && signature === pcState.sig.discussion) return;
   pcState.sig.discussion = signature;
   pcRenderDiscussion(data, keep);
+  pcJumpToMessage();
   if (data.unread) pcApi(pcBase() + '/discussion/read', {method: 'POST', body: {}}).catch(() => {});
 }
 
@@ -203,7 +204,7 @@ function pcFeedItem(item) {
   const flag = item.status === 'draft' ? '<span class="pc-state off">не отправлено: почта не подключена</span>' : item.status === 'error' ? `<span class="pc-state off">ошибка${item.error ? ': ' + esc(item.error) : ''}</span>` : '';
   const file = item.fileId ? `<div><a href="/api/telegram/files/${item.fileId}">Скачать ${esc(item.fileName || 'файл')}</a></div>` : '';
   const meta = item.channel === 'email' ? (item.subject ? 'тема: ' + esc(item.subject) : '') : (item.group ? 'группа «' + esc(item.group) + '»' : '');
-  return `<article class="pc-msg client-${out ? 'out' : 'in'}"><div class="pc-msg-head"><strong>${esc(item.author)}</strong><span class="pc-chan ${item.channel}">${channel}</span><span class="pc-role">${out ? 'мы → клиенту' : 'от клиента'}</span><time>${esc(pcWhen(item.at))}</time></div>${meta ? `<small>${meta}</small>` : ''}<p>${esc(text)}</p>${file}${flag}</article>`;
+  return `<article data-pc-msg="${esc(String(item.id))}" class="pc-msg client-${out ? 'out' : 'in'}"><div class="pc-msg-head"><strong>${esc(item.author)}</strong><span class="pc-chan ${item.channel}">${channel}</span><span class="pc-role">${out ? 'мы → клиенту' : 'от клиента'}</span><time>${esc(pcWhen(item.at))}</time></div>${meta ? `<small>${meta}</small>` : ''}<p>${esc(text)}</p>${file}${flag}</article>`;
 }
 
 function pcClientFeedHtml(data) {
@@ -240,6 +241,7 @@ function pcRenderClient(data, keepForm) {
     return;
   }
   host.innerHTML = `${pcStatusHtml(data)}${pcConnectHtml(data)}<div class="pc-feed" id="pc-client-feed">${pcClientFeedHtml(data)}</div>${pcComposerHtml(data)}`;
+  pcJumpToMessage();
   const feed = $('#pc-client-feed');
   if (feed) feed.scrollTop = feed.scrollHeight;
 }
@@ -279,7 +281,7 @@ async function projectChatHydrate() {
 async function pcPoll() {
   if (!state || document.hidden || $('#modal')?.open) return;
   if (page === 'team-chat') { if ($('#pc-discussion-host #pc-feed')) await pcLoadDiscussion(true); return; }
-  if (page === 'overview' || page === 'presale') { await pcLkRefresh(true); return; }
+  if (page === 'overview' || page === 'presale' || page === 'my-messages') { await pcLkRefresh(true); return; }
   if (page !== 'project') return;
   if (projectTab === 'discussions' && $('#pc-discussion-host #pc-feed')) await pcLoadDiscussion(true);
   else if (projectTab === 'clientchat' && $('#pc-client-host #pc-client-feed')) await pcLoadClient(true);
@@ -290,7 +292,7 @@ document.addEventListener('click', event => {
   if (!button) return;
   event.preventDefault();
   const kind = button.dataset.pc;
-  if (kind === 'open-chat') { pcOpenChat(button.dataset.id, button.dataset.full === '1'); return; }
+  if (kind === 'open-chat') { pcOpenChat(button.dataset.id, button.dataset.full === '1', button.dataset.chat || 'internal', button.dataset.msg || ''); return; }
   if (kind === 'mention') {
     const box = $('#pc-discussion-form textarea');
     if (!box) return;
@@ -371,17 +373,28 @@ setInterval(() => { pcPoll().catch(() => {}); }, 6000);
 
 const pcLk = {data: null, sig: ''};
 
-function pcLkHtml(data) {
+function pcLkRowsHtml(data) {
   const items = (data && data.items) || [];
-  const rows = items.map(item => `<button type="button" class="pc-lk-row" data-pc="open-chat" data-id="${esc(item.projectId)}" data-full="${item.fullProject ? '1' : '0'}">
-      <span class="pc-lk-main"><strong>${esc(item.title)}</strong>${item.mentioned ? '<span class="pc-lk-mention">вас упомянули</span>' : ''}<span class="pc-lk-text"><b>${esc(item.author)}:</b> ${esc(item.preview)}</span></span>
-      <span class="pc-lk-side"><time>${esc(pcWhen(item.at))}</time><b class="pc-lk-count" title="Непрочитанных сообщений">${item.unread}</b></span></button>`).join('');
-  return `<section class="panel pc-lk" id="pc-lk"><div class="panel-head"><h2>Сообщения по проектам${data && data.total ? ` <b class="tg-count">${data.total}</b>` : ''}</h2><small class="muted">Внутренний чат сотрудников</small></div>
-    ${rows || '<p class="muted pc-lk-empty">Новых сообщений во внутренних чатах проектов нет.</p>'}</section>`;
+  return items.map(item => `<button type="button" class="pc-lk-row" data-pc="open-chat" data-id="${esc(item.projectId)}" data-full="${item.fullProject ? '1' : '0'}" data-chat="${esc(item.chat || 'internal')}" data-msg="${esc(item.messageId || '')}">
+      <span class="pc-lk-main"><strong>${esc(item.title)}</strong><span class="pc-lk-forYou">для вас сообщение без ответа</span>${item.mentioned ? '<span class="pc-lk-mention">вас упомянули</span>' : ''}<span class="pc-lk-chat">${esc(item.chatLabel || 'Внутренний чат (сотрудники)')}</span><span class="pc-lk-text"><b>${esc(item.author)}:</b> ${esc(item.preview)}</span></span>
+      <span class="pc-lk-side"><time>${esc(pcWhen(item.at))}</time><b class="pc-lk-count" title="Сообщений без ответа">${item.unanswered ?? item.unread ?? 0}</b></span></button>`).join('');
+}
+
+const PC_LK_HINT = 'Нажмите на проект — откроется нужный чат, сообщение будет подсвечено. Отметка снимается, когда вы сами ответите в этом чате.';
+
+function pcLkHtml(data) {
+  return `<section class="panel pc-lk" id="pc-lk"><div class="panel-head"><h2>Мои сообщения${data && data.total ? ` <b class="tg-count">${data.total}</b>` : ''}</h2><small class="muted">Чаты проектов</small></div>
+    ${pcLkRowsHtml(data) || '<p class="muted pc-lk-empty">Сообщений без ответа для вас нет.</p>'}
+    ${data && data.items && data.items.length ? `<p class="hint pc-lk-hint">${PC_LK_HINT}</p>` : ''}</section>`;
+}
+
+function pcMyMessagesPage() {
+  return `<div class="page-head"><div><h1>Мои сообщения</h1><p>Проекты, где для вас есть сообщение без ответа: во внутреннем чате сотрудников или в чате с клиентом. ${PC_LK_HINT}</p></div></div>
+    <div id="pc-lk-host">${pcLkHtml(pcLk.data)}</div>`;
 }
 
 function pcLkMount() {
-  if (!state || !(page === 'overview' || page === 'presale')) return;
+  if (!state || !(page === 'overview' || page === 'presale' || page === 'my-messages')) return;
   const app = $('#app');
   if (!app) return;
   let host = $('#pc-lk-host');
@@ -402,24 +415,39 @@ async function pcLkRefresh(keep) {
   pcLk.data = data;
   pcLk.sig = sig;
   pcLkBadge(data.total);
-  if (page === 'overview' || page === 'presale') {
+  if (page === 'overview' || page === 'presale' || page === 'my-messages') {
     if (!keep || changed || !$('#pc-lk')) pcLkMount();
   }
 }
 
 function pcLkBadge(total) {
-  const button = document.querySelector('#sidebar [data-go="overview"]');
-  if (!button) return;
+  for (const button of document.querySelectorAll('#sidebar [data-go="my-messages"]')) pcLkBadgeOne(button, total);
+}
+
+function pcLkBadgeOne(button, total) {
   let badge = button.querySelector('.pc-lk-nav');
   if (!total) { badge?.remove(); return; }
   if (!badge) { badge = document.createElement('b'); badge.className = 'tg-count pc-lk-nav'; button.appendChild(badge); }
   badge.textContent = String(total);
 }
 
-function pcOpenChat(id, full) {
+function pcOpenChat(id, full, chat = 'internal', messageId = '') {
   projectId = id;
+  pcState.jump = messageId ? {chat, id: String(messageId)} : null;
+  if (chat === 'client' && full) { projectTab = 'clientchat'; go('project'); return; }
   if (full) { projectTab = 'discussions'; go('project'); }
   else go('team-chat');
+}
+
+function pcJumpToMessage() {
+  const jump = pcState.jump;
+  if (!jump) return;
+  const node = document.querySelector(`[data-pc-msg="${CSS.escape(jump.id)}"]`);
+  if (!node) return;
+  pcState.jump = null;
+  node.scrollIntoView({block: 'center', behavior: 'smooth'});
+  node.classList.add('pc-jump');
+  setTimeout(() => node.classList.remove('pc-jump'), 6000);
 }
 
 function pcTeamChatPage() {

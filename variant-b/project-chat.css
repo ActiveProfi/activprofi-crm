@@ -80,3 +80,7 @@
 .pc-gc-recent li{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .pc-gc-recent .tg-pick{display:inline-block;width:auto;margin:0;min-height:36px}
 .pc-gc .btn[disabled]{opacity:.5;cursor:not-allowed;filter:grayscale(.4)}
+.pc-lk-forYou{display:inline-block;background:#fff1d6;color:#8a4b00;border:1px solid #f0cf8f;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:600;margin-left:8px}
+.pc-lk-chat{display:block;font-size:12px;color:#33566a;margin-top:2px}
+.pc-lk-hint{margin:8px 0 0}
+.pc-msg.pc-jump{outline:3px solid #f0a500;box-shadow:0 0 0 6px rgba(240,165,0,.18);transition:outline-color .3s}
