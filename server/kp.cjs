@@ -5,6 +5,7 @@ const store = require('./store.cjs');
 const {command} = require('./service.cjs');
 const {HttpError} = require('./errors.cjs');
 const {MAIL_OFF} = require('./outbound.cjs');
+const kpPage = require('./kp-page.cjs');
 
 // Сюда позже можно подключить нейросеть: функция получает клиента и прайс и возвращает черновик КП.
 function suggestProposal() {
@@ -18,11 +19,13 @@ const DEFAULT_TEMPLATE = {
   footer: 'АктивПрофи · студия автоматизации',
 };
 
+// Актуальный прайс для менеджера (07.12.2026). Цены — ориентир «от»; в КП менеджер ставит свою сумму.
+// Справочник CRM: четыре услуги для сборки КП и статистики (решение Ксении, 07.12.2026, t441u). Цены — ориентир «от» из прайса менеджера (минимальный состав). Подробности состава — в описании пресейла, ТЗ и комментарии менеджера.
 const DEFAULT_CATALOGUE = [
-  {id: 'survey', name: 'Обследование и программа запуска', description: 'Интервью, карта процесса и план на две недели', unit: 'проект', price: 126000, days: 14},
-  {id: 'portal', name: 'Учебный портал', description: 'Курсы, группы и базовая отчётность', unit: 'проект', price: 99000, days: 14},
-  {id: 'launch', name: 'Запуск и сопровождение', description: 'Настройка, обучение администраторов и первый поток', unit: 'проект', price: 214000, days: 45},
-  {id: 'cabinets', name: 'Кабинеты, отчёты и интеграции', description: 'Личные кабинеты, расширенные отчёты и обмен данными', unit: 'проект', price: 625000, days: 90},
+  {id: 'bot', name: 'Чат-бот', description: 'Бот в мессенджере: запись, заявки и напоминания', unit: 'проект', price: 65000, days: 0},
+  {id: 'assistant', name: 'ИИ-ассистент', description: 'Ассистент в мессенджере: отвечает клиентам и передаёт сложные вопросы менеджеру', unit: 'проект', price: 80000, days: 0},
+  {id: 'crm', name: 'CRM', description: 'Мини-CRM: заявки, клиенты и сделки в одном месте', unit: 'проект', price: 200000, days: 0},
+  {id: 'contour', name: 'Контур', description: 'Интеграция и полный цикл: бот, ассистент и CRM в одной связке', unit: 'проект', price: 255000, days: 0},
 ];
 
 const FONT_CANDIDATES = [
@@ -129,6 +132,7 @@ function saveCatalogue(db, user, body) {
 function cleanDocument(input) {
   const variants = (Array.isArray(input?.variants) ? input.variants : []).slice(0, 3).map(variant => {
     const lines = (Array.isArray(variant?.lines) ? variant.lines : []).slice(0, 30).map(line => ({
+      serviceId: clip(line?.serviceId, 40),
       name: clip(line?.name, 160),
       description: clip(line?.description, 400),
       unit: clip(line?.unit, 40) || 'шт.',
@@ -458,7 +462,7 @@ function ownClient(state, actor, clientId) {
   return client;
 }
 
-function rememberProposal(client, document, file) {
+function rememberProposal(client, document, file, extra = {}) {
   client.proposals = Array.isArray(client.proposals) ? client.proposals : [];
   const version = client.proposals.reduce((max, item) => Math.max(max, Number(item.version) || 0), 0) + 1;
   const proposal = {
@@ -474,6 +478,7 @@ function rememberProposal(client, document, file) {
     variants: document.variants,
     fileId: file.id,
     fileName: file.name,
+    ...(extra.htmlFileId ? {htmlFileId: extra.htmlFileId, htmlFileName: extra.htmlFileName, demo: extra.demo || ''} : {}),
   };
   client.proposals.push(proposal);
   client.kpVariants = 'Варианты: ' + variantSummary(document);
@@ -481,17 +486,65 @@ function rememberProposal(client, document, file) {
   return proposal;
 }
 
-function saveDocument(db, user, body) {
+function nextVersion(client) {
+  return (client.proposals || []).reduce((max, item) => Math.max(max, Number(item.version) || 0), 0) + 1;
+}
+
+// Страница КП (интерактивный HTML в стиле эталонных КП студии) по форме и содержанию от агента.
+function pageInput(db, user, body) {
+  const state = store.load(db);
+  const actor = state.users.find(item => item.id === user.id);
+  const client = ownClient(state, actor, body.clientId);
+  const document = cleanDocument(body.document || {});
+  if (!body.page || typeof body.page !== 'object') throw new HttpError(400, 'Сначала соберите КП агентом: нет содержания страницы');
+  const today = new Date(Date.now() + 10 * 3600e3).toISOString().slice(0, 10);
+  // Подпись КП: имя менеджера; служебные учётки («Администратор», тестовые) подписываются от руководителя студии.
+  const name = String(actor?.name || '').trim();
+  const author = !name || /админ|admin|^тест|^test/i.test(name) ? 'Ксения Симанихина' : name;
+  const meta = {client, author, today, date: today.split('-').reverse().join('.'), version: 'v' + nextVersion(client), demo: kpPage.cleanDemo(body.demo)};
+  const page = kpPage.cleanPage(body.page, document.variants.length);
+  return {client, document, page, meta, html: kpPage.renderPage(page, document, meta)};
+}
+
+function pageHtml(db, user, body) {
+  const input = pageInput(db, user, body);
+  return {html: input.html, demo: input.meta.demo};
+}
+
+async function pagePdf(db, user, body, options = {}) {
+  const input = pageInput(db, user, body);
+  return {...input, pdf: await printPage(input, options)};
+}
+
+async function printPage(input, options = {}) {
+  try {
+    return {bytes: await kpPage.htmlToPdf(input.html, options), engine: 'browser'};
+  } catch (error) {
+    console.error('[kp-page] pdf fallback:', error.code || '', String(error.message || error).slice(0, 200));
+    return {bytes: renderBlocksPdf(kpPage.pageBlocks(input.page, input.document, input.meta)), engine: 'text'};
+  }
+}
+
+function saveDocument(db, user, body, prepared = null) {
   const document = cleanDocument(body.document || body);
   const template = templateOf(db);
   let proposal = null;
   const saved = command(db, user, (state, actor) => {
     const client = ownClient(state, actor, body.clientId);
-    const pdf = renderPdf(template, client, document);
+    const pdf = prepared ? prepared.pdf.bytes : renderPdf(template, client, document);
     const id = 'kpf-' + crypto.randomBytes(6).toString('hex');
-    const name = 'KP-v' + ((client.proposals || []).reduce((max, item) => Math.max(max, Number(item.version) || 0), 0) + 1) + '.pdf';
-    db.run('INSERT INTO kp_files (id, client_id, name, mime, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, client.id, name, 'application/pdf', pdf, new Date().toISOString());
-    proposal = rememberProposal(client, document, {id, name});
+    const version = nextVersion(client);
+    const name = 'KP-v' + version + '.pdf';
+    const now = new Date().toISOString();
+    db.run('INSERT INTO kp_files (id, client_id, name, mime, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, client.id, name, 'application/pdf', pdf, now);
+    let extra = {};
+    if (prepared) {
+      const htmlId = 'kpf-' + crypto.randomBytes(6).toString('hex');
+      const htmlName = 'KP-v' + version + '.html';
+      db.run('INSERT INTO kp_files (id, client_id, name, mime, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)', htmlId, client.id, htmlName, 'text/html', Buffer.from(prepared.html.replace(/версия v\d+/, 'версия v' + version)), now);
+      extra = {htmlFileId: htmlId, htmlFileName: htmlName, demo: prepared.meta.demo};
+    }
+    proposal = rememberProposal(client, document, {id, name}, extra);
     return {proposalId: proposal.id};
   });
   return {...saved, proposalId: proposal.id, html: renderHtml(template, saved.state.clients.find(item => item.id === body.clientId) || {}, document)};
@@ -506,7 +559,7 @@ function preview(db, user, body) {
 }
 
 function fileFor(db, user, id) {
-  const row = db.get('SELECT id, client_id, name, mime, bytes FROM kp_files WHERE id = ?', id);
+  const row = db.get('SELECT id, client_id, name, mime, bytes FROM kp_files WHERE id = ?', String(id || ''));
   if (!row) throw new HttpError(404, 'Файл КП не найден');
   const state = store.load(db);
   const actor = state.users.find(item => item.id === user.id);
@@ -553,5 +606,5 @@ async function sendProposal(db, user, mailer, body) {
 
 module.exports = {
   suggestProposal, templateOf, catalogueOf, saveTemplate, saveCatalogue, cleanDocument, variantMath, variantSummary,
-  renderHtml, renderPdf, renderBlocksPdf, saveDocument, preview, fileFor, sendProposal, rub, DEFAULT_CATALOGUE,
+  renderHtml, renderPdf, renderBlocksPdf, saveDocument, pageHtml, pagePdf, printPage, pageInput, preview, fileFor, sendProposal, rub, DEFAULT_CATALOGUE,
 };

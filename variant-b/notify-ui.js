@@ -34,8 +34,9 @@ async function notifyRead(id) {
   notifyItems = data.items || [];
   notifyUnread = data.unread || 0;
   if (item?.refKind === 'client' && item.refId) { selected = item.refId; page = 'clients'; }
-  if (item?.refKind === 'project' && item.refId) { projectId = item.refId; page = 'project'; }
+  if (item?.refKind === 'project' && item.refId) { projectId = item.refId; page = 'project'; if (item.kind === 'project-mention') projectTab = 'discussions'; }
   if (item?.refKind === 'task' && item.refId) page = 'tasks';
+  if (item?.refKind === 'presale' && item.refId) { if (typeof presaleOpen === 'function') presaleOpen(item.refId); page = 'presale'; }
   const dialog = document.querySelector('#modal');
   if (dialog?.open) dialog.close();
   render();

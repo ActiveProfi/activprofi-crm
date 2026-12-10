@@ -26,7 +26,7 @@ function request(port, method, pathname, {body, cookie} = {}) {
   });
 }
 
-test('old notes, mail, telegram and calls stay in the client feed; team chat stays on the project', () => {
+test('mail, telegram and calls stay in the client feed, notes go to the notes block; team chat stays on the project', () => {
   const state = {
     conversations: [{id: 'chat', clientId: '1', channel: 'telegram'}],
     externalMessages: [{id: 'tg1', conversationId: 'chat', text: 'Напишите в Telegram', at: '2026-11-02T10:00:00', status: 'sent'}],
@@ -34,16 +34,28 @@ test('old notes, mail, telegram and calls stay in the client feed; team chat sta
     communications: [{id: 'call1', entityType: 'client', entityId: '1', title: 'Созвон', createdAt: '2026-11-01'}],
     messages: [{id: 'team1', projectId: 'p', text: 'Макет готов', at: '2026-11-04', from: 'pm', to: ''}],
   };
-  const client = {id: '1', email: 'anna@example.test', notes: ['2026-11-05 итог звонка']};
+  const client = {id: '1', email: 'anna@example.test', notes: [
+    '2026-11-05 итог звонка',
+    'Город: Владивосток',
+    '[[call:call-77]][[record:/api/sipuni/record?id=call-77]]Звонок, запись',
+  ]};
   const feed = Feed.clientFeed(state, client);
-  assert.ok(feed.some(item => item.kind === 'note' && item.text.includes('итог')));
+  // CRM-17: обычные заметки больше не показываются в ленте — они в одном блоке «Заметки».
+  assert.equal(feed.some(item => item.kind === 'note'), false);
+  assert.equal(feed.some(item => item.text.includes('итог')), false);
+  // Звонок Sipuni из заметок остаётся в ленте как звонок.
+  assert.ok(feed.some(item => item.kind === 'call' && item.id === 'call-77'));
+  const split = Feed.splitClientNotes(client);
+  assert.ok(split.notes.some(note => note.text.includes('итог')));
+  assert.ok(split.base.some(item => item.label === 'Город' && item.value === 'Владивосток'));
+  assert.equal(split.calls.length, 1);
   assert.ok(feed.some(item => item.kind === 'mail' && item.text === 'Счёт'));
   assert.ok(feed.some(item => item.kind === 'telegram' && item.text.includes('Telegram')));
   assert.ok(feed.some(item => item.kind === 'call' && item.text === 'Созвон'));
   assert.equal(feed.some(item => item.text === 'Макет готов'), false);
   assert.equal(Feed.projectFeed(state, 'p')[0].text, 'Макет готов');
   assert.equal(state.externalMessages.length, 1);
-  assert.equal(client.notes.length, 1);
+  assert.equal(client.notes.length, 3);
 });
 
 test('a sales task without a project is remembered and notified; a support note becomes a project task', async () => {

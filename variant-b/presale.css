@@ -1,0 +1,32 @@
+.ps-layout{display:grid;grid-template-columns:300px minmax(0,1fr);gap:18px;align-items:start}
+.ps-list{padding:12px;max-height:80vh;overflow:auto}
+.ps-filter{display:flex;gap:14px;margin:0 4px 10px}.ps-filter .link.on{font-weight:700;text-decoration:underline}
+.ps-card{display:block;width:100%;text-align:left;background:#fff;border:1px solid #d6e3ea;border-radius:8px;padding:12px;margin-bottom:10px;color:#183f53}
+.ps-card.active{border-color:#00858e;background:#e8f6f6;box-shadow:inset 3px 0 0 #00858e}
+.ps-card-top{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}.ps-card strong{font-size:14px}.ps-card small{display:block;color:#4b6878;margin-top:6px;font-size:12px}
+.ps-detail{padding:18px 20px;min-width:0}
+.ps-head{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;border-bottom:1px solid #dbe6ec;padding-bottom:12px}.ps-head h2{margin:0 0 6px}.ps-head h2 small{font-weight:400;color:#4b6878;font-size:14px}.ps-head p{margin:4px 0;font-size:13px}.ps-head .actions{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start}
+.ps-hours strong{color:#092a3c}
+.ps-tabs{display:flex;gap:4px;flex-wrap:wrap;margin:14px 0}.ps-tab{background:#eef4f7;color:#1d4357;border-radius:6px;padding:8px 12px;font-size:13px}.ps-tab.active{background:#092a3c;color:#fff}.ps-tab small{opacity:.75}
+.ps-body h3{margin:18px 0 8px;font-size:15px}.ps-body p{line-height:1.55}
+.ps-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px}
+.ps-ul{padding-left:18px;margin:6px 0;line-height:1.55;font-size:13px}.ps-ul li{margin-bottom:4px;overflow-wrap:anywhere}
+.ps-rules{background:#fff7e6;border:1px solid #f0d49a;border-radius:8px;padding:10px 14px;margin-top:16px;font-size:13px}.ps-rules ul{margin:6px 0 0;padding-left:18px}
+.ps-q{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:12px;padding:10px 12px;border:1px solid #e1eaef;border-radius:8px;margin-bottom:8px;background:#fff}
+.ps-q.known,.ps-q.answered{background:#eef8f1;border-color:#b9dcc4}.ps-q.na{opacity:.6}
+.ps-q-text{font-size:13px;line-height:1.5}.ps-q-text small{display:block;color:#5b7482;margin-top:4px}.ps-q-text .ps-ai{color:#6b4fb3}
+.ps-q-mark{display:flex;flex-direction:column;gap:6px}.ps-q-mark select,.ps-q-mark input{width:100%;padding:6px 8px;border:1px solid #c9d8e0;border-radius:6px}
+.ps-star{color:#c48a2b;margin-right:4px}
+.ps-body textarea,.ps-body input[type=text],.ps-body input:not([type]),.ps-body input[type=number],.ps-body input[type=date],.ps-body select{width:100%;max-width:100%}
+.ps-body form>textarea{border:1px solid #c9d8e0;border-radius:6px;padding:8px}
+.ps-inline{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin:10px 0}.ps-inline .field{flex:1;min-width:160px;margin:0}
+.ps-sticky{position:sticky;bottom:0;background:#fff;padding:10px 0;border-top:1px solid #e1eaef}
+.ps-warn{background:#fdecec;border:1px solid #f0b9b9;color:#7a2323;border-radius:6px;padding:8px 12px;font-size:13px}
+.ps-ok{background:#eaf7ef;border:1px solid #b9dcc4;color:#1f5c37;border-radius:6px;padding:8px 12px;font-size:13px}
+.ps-note{background:#f1edfb;border:1px solid #d3c8f0;border-radius:6px;padding:10px 12px;margin-top:10px;font-size:13px}
+.ps-hour-row{display:grid;grid-template-columns:minmax(0,1fr) 90px;gap:8px;margin-bottom:6px}.ps-hour-row input{padding:6px 8px;border:1px solid #c9d8e0;border-radius:6px}
+.ps-chat-box{height:360px;overflow:auto;background:#f4f8fa;border:1px solid #dbe6ec;border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:10px;margin-bottom:10px}
+.ps-compose .tg-compose-row{display:flex;gap:10px}.ps-compose textarea{flex:1;min-height:60px;border:1px solid #c9d8e0;border-radius:6px;padding:8px}
+.ps-mail{background:#fff;border:1px solid #d6e3ea;border-radius:8px;padding:10px 12px;margin-bottom:8px}.ps-mail small{color:#4b6878}.ps-mail p{white-space:normal;margin:6px 0 0}
+.ps-pre{white-space:pre-wrap;background:#f4f8fa;padding:12px;border-radius:6px;font:inherit;font-size:13px}
+@media (max-width:1100px){.ps-layout{grid-template-columns:1fr}.ps-grid{grid-template-columns:1fr}.ps-q{grid-template-columns:1fr}}

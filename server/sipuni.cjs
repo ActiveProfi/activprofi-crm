@@ -203,8 +203,7 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
       let notes = false;
       if (client) {
         const saved = db.get('SELECT record_id, record_url, duration, status FROM sipuni_calls WHERE call_id = ?', call.callId);
-        putNote(client, {...call, phone, recordId: saved?.record_id || '', recordUrl: saved?.record_url || '', duration: saved?.duration || 0, status: saved?.status || call.status}, client.phone || showPhone(phone));
-        notes = true;
+        notes = putNote(client, {...call, phone, recordId: saved?.record_id || '', recordUrl: saved?.record_url || '', duration: saved?.duration || 0, status: saved?.status || call.status}, client.phone || showPhone(phone)) !== false;
       } else if (call.direction === 'in' && phone.length >= 10) {
         const known = db.get('SELECT client_id, dismissed_at FROM sipuni_unknown WHERE phone = ?', phone);
         const callAt = call.at || new Date().toISOString();
@@ -239,9 +238,14 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
     const marker = `[[call:${call.callId}]]`;
     let index = client.notes.findIndex(note => String(note).includes(marker));
     if (index < 0 && call.replaces) index = client.notes.findIndex(note => String(note).includes(`[[call:${call.replaces}]]`));
-    if (index >= 0) client.notes[index] = text;
-    else client.notes.unshift(text);
+    // Повторная выгрузка Sipuni приносит те же звонки. Если заметка не изменилась,
+    // не трогаем карточку и не двигаем версию данных — иначе любое сохранение в открытой вкладке получает 409.
+    if (index >= 0) {
+      if (client.notes[index] === text) return false;
+      client.notes[index] = text;
+    } else client.notes.unshift(text);
     client.recordRev = (Number(client.recordRev) || 1) + 1;
+    return true;
   }
 
   function activeCaller(item) {

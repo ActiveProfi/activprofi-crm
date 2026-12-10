@@ -54,7 +54,7 @@ function createMemoryMock() {
     sent,
     push(update) { queue.push(update); },
     async call(method, body) {
-      if (method === 'getMe') return {ok: true, result: {id: 100, is_bot: true, username: 'activprofi_demo_bot', first_name: 'АктивПрофи'}};
+      if (method === 'getMe') return {ok: true, result: {id: 100, is_bot: true, username: 'activprofi_demo_bot', first_name: 'АктивПрофи', can_read_all_group_messages: false}};
       if (method === 'getUpdates') {
         const offset = Number(body?.offset || 0);
         const batch = queue.filter(item => item.update_id >= offset);
@@ -76,12 +76,31 @@ function createMemoryMock() {
         return {ok: true, result: message};
       }
       if (method === 'getFile') return {ok: true, result: {file_id: body.file_id, file_path: 'docs/note.txt'}};
+      // Учебный режим: группы для окна «Подключить Telegram-группу» задаются через memory.chats / memory.members.
+      if (method === 'getChat') {
+        const chat = (this.chats || []).find(item => String(item.id) === String(body.chat_id) || (item.username && '@' + item.username.toLowerCase() === String(body.chat_id).toLowerCase()));
+        if (!chat) return {ok: false, description: 'Bad Request: chat not found'};
+        return {ok: true, result: chat};
+      }
+      if (method === 'getChatMember') {
+        const status = (this.members || {})[String(body.chat_id)] || 'left';
+        return {ok: true, result: {status, user: {id: 100, is_bot: true}}};
+      }
       return {ok: false, description: 'Метод не поддержан в учебном режиме'};
     },
   };
 }
 
-function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false}) {
+function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false, canSeeClient = null}) {
+  // Группа клиента (scope 'client', project_id = id клиента): на этапе КП и ТЗ её видят менеджер клиента,
+  // админ и сотрудники с открытой заявкой пресейла по этому клиенту.
+  function seeClient(user, clientId) {
+    if (!clientId) return false;
+    if (canSeeClient) return canSeeClient(user, clientId);
+    const snapshot = store.load(db);
+    const client = (snapshot.clients || []).find(item => item.id === clientId);
+    return !!client && M.canClient(snapshot, user, client);
+  }
   const memory = mock ? createMemoryMock() : null;
   let stopped = false;
   let timer = null;
@@ -222,6 +241,8 @@ function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false}) 
     const id = String(chatId || '');
     const team = linkRow('team');
     if (team && team.chat_id === id) return true;
+    const clientLink = db.get("SELECT project_id FROM telegram_links WHERE scope = 'client' AND chat_id = ?", id);
+    if (clientLink) return seeClient(user, clientLink.project_id);
     const projectId = projectIdForChat(id);
     if (!projectId) return false;
     return M.canProject(state(), user, projectId);
@@ -282,7 +303,8 @@ function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false}) 
     return chats.map(chat => {
       const link = links.find(item => item.chat_id === chat.chat_id) || null;
       const project = link?.scope === 'project' ? projects.find(item => item.id === link.project_id) : null;
-      const visible = link?.scope === 'team' || (project ? M.canProject(snapshot, user, project.id) : false);
+      const client = link?.scope === 'client' ? (snapshot.clients || []).find(item => item.id === link.project_id) : null;
+      const visible = link?.scope === 'team' || (project ? M.canProject(snapshot, user, project.id) : false) || (client ? seeClient(user, client.id) : false);
       if (!visible && !discover) return null;
       return {
         chatId: chat.chat_id,
@@ -290,7 +312,7 @@ function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false}) 
         username: chat.username || '',
         chatType: chat.chat_type,
         updatedAt: chat.updated_at,
-        link: link ? {scope: link.scope, projectId: link.project_id, projectTitle: project?.title || ''} : null,
+        link: link ? {scope: link.scope, projectId: link.scope === 'client' ? '' : link.project_id, clientId: link.scope === 'client' ? link.project_id : '', projectTitle: project?.title || '', clientTitle: client ? (client.name || client.company || 'Клиент') : ''} : null,
         unread: visible ? unreadFor(user.id, chat.chat_id) : 0,
         visible,
       };

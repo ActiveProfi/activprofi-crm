@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {start} = require('./app.cjs');
-const {variantMath, renderPdf, suggestProposal} = require('./kp.cjs');
+const {variantMath, renderPdf, suggestProposal, DEFAULT_CATALOGUE, cleanDocument} = require('./kp.cjs');
 
 const browser = {'X-Requested-With': 'ActivProfi'};
 
@@ -139,4 +139,37 @@ test('manager saves and sends only her own КП; admin owns the price list', asy
     mail.server.close();
     fs.rmSync(dir, {recursive: true, force: true});
   }
+});
+
+test('default catalogue has four CRM services with «от» guide prices', () => {
+  assert.equal(DEFAULT_CATALOGUE.length, 4);
+  assert.deepEqual(DEFAULT_CATALOGUE.map(item => item.id), ['bot', 'assistant', 'crm', 'contour']);
+  assert.equal(DEFAULT_CATALOGUE[0].price, 65000);
+  assert.equal(DEFAULT_CATALOGUE[3].price, 255000);
+  assert.ok(!DEFAULT_CATALOGUE.some(item => item.id === 'portal' || item.name === 'Учебный портал'));
+});
+
+test('cleanDocument keeps service ids and sums the manager prices, not the catalogue', () => {
+  const document = cleanDocument({
+    task: 'Собрать контур из трёх блоков',
+    solution: 'Бот, ассистент и оплата',
+    stages: '1. Бот\n2. Ассистент\n3. Оплата',
+    timeline: 'от 4 недель',
+    choice: 'Контур',
+    variants: [{
+      name: 'Контур',
+      duration: 'от 4 недель',
+      discount: 0,
+      fromPrice: true,
+      lines: [
+        {serviceId: 'bot', name: 'Чат-бот', unit: 'проект', qty: 1, price: 80000},
+        {serviceId: 'assistant', name: 'ИИ-ассистент', unit: 'проект', qty: 1, price: 100000},
+        {serviceId: 'contour', name: 'Контур', unit: 'проект', qty: 1, price: 45000},
+      ],
+    }],
+  });
+  assert.equal(document.variants[0].lines.length, 3);
+  assert.deepEqual(document.variants[0].lines.map(line => line.serviceId), ['bot', 'assistant', 'contour']);
+  assert.equal(variantMath(document.variants[0]).total, 225000);
+  assert.notEqual(variantMath(document.variants[0]).total, 65000 + 80000 + 40000);
 });

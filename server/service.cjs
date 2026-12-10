@@ -55,6 +55,10 @@ function groupBatch(db, user, id, body) {
   return command(db, user, (state, actor) => ({groups: Leads.groupExisting(state, actor, id, body?.choices || {}, body?.fileDate)}));
 }
 
+function regroupBatch(db, user, id, body) {
+  return command(db, user, (state, actor) => Leads.regroupBatch(state, actor, id, body?.choices || {}));
+}
+
 function distributeBatch(db, user, id, body) {
   return command(db, user, (state, actor) => ({plan: Leads.distribute(state, actor, id, body?.category)}));
 }
@@ -70,8 +74,18 @@ function archiveBatch(db, user, id) {
   return command(db, user, (state, actor) => ({batch: Leads.archiveBatch(state, actor, id)}));
 }
 
-function restoreBatch(db, user, id) {
-  return command(db, user, (state, actor) => ({batch: Leads.restoreBatch(state, actor, id)}));
+function restoreBatch(db, user, id, body) {
+  const returnCodes = Array.isArray(body?.returnCodes) ? body.returnCodes.map(String).slice(0, 20) : [];
+  return command(db, user, (state, actor) => ({batch: Leads.restoreBatch(state, actor, id, {returnCodes})}));
+}
+
+function reactivateLeads(db, user, body) {
+  const ids = Array.isArray(body?.ids) ? body.ids.map(String).slice(0, 5000) : [];
+  if (!ids.length) throw new HttpError(400, 'Выберите лиды');
+  return command(db, user, (state, actor) => {
+    const result = Leads.reactivate(state, actor, ids, {name: clip(body?.name, 160), pipelineId: clip(body?.pipelineId, 80)});
+    return {batch: result.batch, count: result.count, skipped: result.skipped};
+  });
 }
 
 function clip(value, max) {
@@ -289,7 +303,7 @@ function importDump(db, user, body) {
 }
 
 module.exports = {
-  command, importLeads, groupBatch, distributeBatch, promoteBatch, archiveBatch, restoreBatch, ingestLeads, logTime,
+  command, importLeads, reactivateLeads, groupBatch, regroupBatch, distributeBatch, promoteBatch, archiveBatch, restoreBatch, ingestLeads, logTime,
   createIntegrationKey, listIntegrationKeys, revokeIntegrationKey, findIntegrationKey, istok,
   exportDump, importDump,
 };

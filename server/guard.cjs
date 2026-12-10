@@ -106,6 +106,7 @@ function present(state, user) {
     leadsVersion: view.leadsVersion,
     manualFunnelVersion: view.manualFunnelVersion,
     coldStageVersion: view.coldStageVersion,
+    statusStagesVersion: view.statusStagesVersion,
     googleClientId: view.googleClientId || '',
     users: (view.users || []).map(item => {
       const copy = structuredClone(item);
@@ -145,14 +146,19 @@ function workspacePayload(db, user) {
 function pullSecrets(incoming) {
   const clone = structuredClone(incoming || {});
   const passwords = {};
+  const loginIntents = {};
   for (const user of clone.users || []) {
     if (user && user.password) passwords[user.id] = String(user.password);
     if (user) delete user.password;
+    // Пометка из карточки сотрудника: админ сам изменил поле «Логин». В базу не пишется.
+    if (user && user.loginChange) loginIntents[user.id] = String(user.login || '').trim().toLowerCase();
+    if (user) delete user.loginChange;
   }
-  return {clone, passwords, accepted: {}};
+  return {clone, passwords, accepted: {}, loginIntents};
 }
 
 function applyUsers(state, actor, presented, incoming, secrets) {
+  const loginIntents = secrets.loginIntents || {};
   if (actor.role !== 'admin') secrets.passwords = {};
   const prev = indexById(presented.users, 'сотрудник');
   const next = indexById(incoming.users, 'сотрудник');
@@ -201,14 +207,24 @@ function applyUsers(state, actor, presented, incoming, secrets) {
       if (profileChanged) runDomain(() => Access.setUser(state, actor, change.user.id, input));
       if (change.user.login) {
         const login = String(change.user.login).trim().toLowerCase();
-        if (!/^[a-z0-9._-]{3,32}$/.test(login)) throw new HttpError(400, 'Проверьте логин');
         const current = state.users.find(item => item.id === change.user.id);
         const own = String(current?.login || '').trim().toLowerCase();
         const taken = state.users.some(item => item.id !== change.user.id && String(item.login || '').trim().toLowerCase() === login);
-        if (taken) {
-          // Форма настроек не меняет логин. Повтор чужого логина в карточке не должен блокировать роль и права.
-          if (!own || own === login) throw new HttpError(409, 'Такой логин уже занят');
-        } else if (current) current.login = login;
+        if (login === own) {
+          // Логин не менялся.
+        } else if (loginIntents[change.user.id] !== login) {
+          // Логин в карточке не правили (нет пометки loginChange). Старое поведение: чужой логин из устаревшей
+          // карточки не записываем и не мешаем сохранить роль и права.
+          if (taken && !own) throw new HttpError(409, 'Такой логин уже занят');
+        } else {
+          // Админ поменял логин в карточке сотрудника.
+          if (!/^[a-z0-9._-]{3,32}$/.test(login)) throw new HttpError(400, 'Логин: 3–32 символа, латиница, цифры, точка, _ или -');
+          if (taken) {
+            const other = state.users.find(item => item.id !== change.user.id && String(item.login || '').trim().toLowerCase() === login);
+            throw new HttpError(409, 'Логин «' + login + '» уже занят сотрудником ' + (other?.name || login) + '. Выберите другой.');
+          }
+          if (current) current.login = login;
+        }
       }
       if (secrets.passwords[change.user.id]) {
         if (secrets.passwords[change.user.id].length < 8) throw new HttpError(400, 'Пароль — не короче 8 символов');
@@ -273,7 +289,7 @@ function applyPipelines(state, user, incoming) {
   state.pipelines = incoming;
 }
 
-const PROJECT_SHELL = ['title', 'client', 'type', 'status', 'progress', 'deadline', 'next', 'leaderId', 'pmId', 'members', 'start', 'due', 'budget', 'description'];
+const PROJECT_SHELL = ['title', 'client', 'type', 'status', 'progress', 'deadline', 'next', 'leaderId', 'pmId', 'members', 'start', 'due', 'budget', 'description', 'kpManagerComment'];
 
 function applyProjects(state, user, presented, incoming) {
   const prev = indexById(presented.projects, 'проект');
@@ -665,7 +681,14 @@ function mergeWorkspace(db, user, revision, incoming) {
     if (changedState || Object.keys(passwords).length || dirty) {
       const before = store.load(db);
       events = notify.publish(db, before, state, actor.id);
-      store.save(db, state, {passwords, dropSessionsFor: Object.keys(passwords), keepSession: user.sessionHash, keepUserId: actor.id});
+      // Сменили логин — старые сессии сотрудника закрываем: войти нужно уже с новым логином.
+      const dropSessions = new Set(Object.keys(passwords));
+      const beforeLogins = new Map((before.users || []).map(item => [item.id, String(item.login || '').trim().toLowerCase()]));
+      for (const item of state.users || []) {
+        const was = beforeLogins.get(item.id);
+        if (was && was !== String(item.login || '').trim().toLowerCase()) dropSessions.add(item.id);
+      }
+      store.save(db, state, {passwords, dropSessionsFor: [...dropSessions], keepSession: user.sessionHash, keepUserId: actor.id});
       const next = store.bump(db);
       const view = present(state, actor);
       view.revision = next;

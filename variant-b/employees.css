@@ -1,0 +1,9 @@
+.emp-toolbar{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;margin:0 0 12px}
+.emp-toolbar .field{min-width:220px}
+.emp-count{margin:0 0 8px;font-size:13px}
+.employees-table tr.emp-row{cursor:pointer}
+.employees-table tr.emp-row:hover{background:#eef6f7}
+.employees-table .emp-open{background:none;padding:0;font-weight:600;text-align:left}
+.emp-status{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;font-weight:600}
+.emp-status.on{background:#e2f3e8;color:#1f6b3f}
+.emp-status.off{background:#f1f1f1;color:#6b6b6b}

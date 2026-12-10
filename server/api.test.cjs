@@ -511,16 +511,16 @@ test('project team accepts admin, dev head and pm, and keeps developer task scop
       headers: browser,
       body: {title: 'Чужой руководитель', client: 'Заказчик', leaderId: 'anna', pmId: '', members: []},
     });
-    assert.equal(badLeader.status, 400);
-    assert.match(badLeader.json.error, /Руководителем может быть/);
+    assert.equal(badLeader.status, 201, JSON.stringify(badLeader.json));
+    assert.equal(badLeader.json.state.projects.find(item => item.title === 'Чужой руководитель').leaderId, 'anna');
 
     const badPm = await request(app.port, 'POST', '/api/projects', {
       cookie: admin,
       headers: browser,
       body: {title: 'Чужой проджект', client: 'Заказчик', leaderId: 'admin', pmId: 'sales', members: []},
     });
-    assert.equal(badPm.status, 400);
-    assert.match(badPm.json.error, /Проджект-менеджером может быть/);
+    assert.equal(badPm.status, 201, JSON.stringify(badPm.json));
+    assert.equal(badPm.json.state.projects.find(item => item.title === 'Чужой проджект').pmId, 'sales');
 
     const missing = await request(app.port, 'POST', '/api/projects', {
       cookie: admin,

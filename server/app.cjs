@@ -16,13 +16,32 @@ const {mailSettings, createSmtp} = require('./mail.cjs');
 const outbound = require('./outbound.cjs');
 const {createSipuni} = require('./sipuni.cjs');
 const kp = require('./kp.cjs');
+const kpAgent = require('./kp-agent.cjs');
+const kpInputs = require('./kp-inputs.cjs');
 const pitch = require('./pitch.cjs');
 const {assertExposure, clientIp, cookieIsSecure} = require('./exposure.cjs');
 const {createLoginGuard, LOCK_MESSAGE} = require('./login-guard.cjs');
 const notify = require('./notify.cjs');
+const presale = require('./presale.cjs');
+const projectChat = require('./project-chat.cjs');
+const tgGroup = require('./tg-group.cjs');
+const employees = require('./employees.cjs');
+const {imapSettings, createMailInbox} = require('./imap.cjs');
 
 const telegramByDb = new WeakMap();
 const sipuniByDb = new WeakMap();
+const inboxByDb = new WeakMap();
+
+function presaleCtx(db, cfg) {
+  return {
+    mailConfigured: currentMailer(cfg).settings.configured,
+    inbox: inboxByDb.get(db),
+    telemostToken: cfg.telemostToken || '',
+    telemostFetch: cfg.telemostFetch,
+    telegram: telegramByDb.get(db),
+    cfg,
+  };
+}
 
 function currentMailer(cfg) {
   const smtp = cfg.smtp || {};
@@ -243,6 +262,7 @@ async function route(req, res, db, cfg) {
       throw new HttpError(401, 'Неверный логин или пароль');
     }
     loginGuard.success(login);
+    try { employees.markLogin(db, found.id); } catch { /* список сотрудников не должен мешать входу */ }
     db.run('DELETE FROM sessions WHERE expires_at <= ?', new Date().toISOString());
     const token = store.createSession(db, found.id, cfg.sessionDays);
     return send(res, 200, {user: store.publicUser(found.user)}, {'Set-Cookie': cookie(token, cfg, false, cookieIsSecure(req, cfg))});
@@ -295,6 +315,12 @@ async function route(req, res, db, cfg) {
     const body = await readJson(req);
     if (!body.state || typeof body.state !== 'object') throw new HttpError(400, 'Нет данных для сохранения');
     return send(res, 200, mergeWorkspace(db, session.user, body.revision, body.state));
+  }
+
+  if (pathname === '/api/employees' && method === 'GET') {
+    const session = requireUser(db, req);
+    if (session.user.role !== 'admin') throw new HttpError(403, 'Список сотрудников видит только администратор');
+    return send(res, 200, {employees: employees.listEmployees(db, store.load(db))});
   }
 
   if (pathname === '/api/users' && method === 'GET') {
@@ -351,17 +377,21 @@ async function route(req, res, db, cfg) {
     const session = requireUser(db, req);
     return send(res, 200, {leadBatches: visible(db, session.user).leadBatches});
   }
+  if (pathname === '/api/leads/reactivate' && method === 'POST') {
+    const session = requireUser(db, req);
+    return send(res, 200, service.reactivateLeads(db, session.user, await readJson(req)));
+  }
   if (pathname === '/api/lead-batches/import' && method === 'POST') {
     const session = requireUser(db, req);
     return send(res, 201, service.importLeads(db, session.user, await readJson(req)));
   }
-  const batchAction = pathname.match(/^\/api\/lead-batches\/([^/]+)\/(distribute|promote|group|archive|restore)$/);
+  const batchAction = pathname.match(/^\/api\/lead-batches\/([^/]+)\/(distribute|promote|group|regroup|archive|restore)$/);
   if (batchAction && method === 'POST') {
     const session = requireUser(db, req);
     const id = decodeURIComponent(batchAction[1]);
     const body = await readJson(req);
     const action = batchAction[2];
-    const result = action === 'distribute' ? service.distributeBatch(db, session.user, id, body) : action === 'promote' ? service.promoteBatch(db, session.user, id, body) : action === 'archive' ? service.archiveBatch(db, session.user, id) : action === 'restore' ? service.restoreBatch(db, session.user, id) : service.groupBatch(db, session.user, id, body);
+    const result = action === 'distribute' ? service.distributeBatch(db, session.user, id, body) : action === 'promote' ? service.promoteBatch(db, session.user, id, body) : action === 'archive' ? service.archiveBatch(db, session.user, id) : action === 'restore' ? service.restoreBatch(db, session.user, id, body) : action === 'regroup' ? service.regroupBatch(db, session.user, id, body) : service.groupBatch(db, session.user, id, body);
     return send(res, 200, result);
   }
 
@@ -629,7 +659,7 @@ async function route(req, res, db, cfg) {
 
   if (pathname === '/api/kp' && method === 'GET') {
     requireUser(db, req);
-    return send(res, 200, {template: kp.templateOf(db), catalogue: kp.catalogueOf(db)});
+    return send(res, 200, {template: kp.templateOf(db), catalogue: kp.catalogueOf(db), positions: kpAgent.positions()});
   }
   if (pathname === '/api/kp/template' && method === 'PUT') {
     const session = requireUser(db, req);
@@ -645,7 +675,22 @@ async function route(req, res, db, cfg) {
   }
   if (pathname === '/api/kp/documents' && method === 'POST') {
     const session = requireUser(db, req);
-    return send(res, 200, kp.saveDocument(db, session.user, await readJson(req, 128 * 1024)));
+    const body = await readJson(req, 512 * 1024);
+    if (body.page) {
+      const prepared = await kp.pagePdf(db, session.user, body);
+      return send(res, 200, {...kp.saveDocument(db, session.user, body, prepared), pdfEngine: prepared.pdf.engine});
+    }
+    return send(res, 200, kp.saveDocument(db, session.user, body));
+  }
+  if (pathname === '/api/kp/page/html' && method === 'POST') {
+    const session = requireUser(db, req);
+    return send(res, 200, kp.pageHtml(db, session.user, await readJson(req, 512 * 1024)));
+  }
+  if (pathname === '/api/kp/page/pdf' && method === 'POST') {
+    const session = requireUser(db, req);
+    const made = await kp.pagePdf(db, session.user, await readJson(req, 512 * 1024));
+    res.writeHead(200, {'Content-Type': 'application/pdf', 'Content-Length': made.pdf.bytes.length, 'Content-Disposition': 'attachment; filename="KP-draft.pdf"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'X-KP-PDF-Engine': made.pdf.engine});
+    return res.end(made.pdf.bytes);
   }
   if (pathname === '/api/kp/send' && method === 'POST') {
     const session = requireUser(db, req);
@@ -655,11 +700,35 @@ async function route(req, res, db, cfg) {
     requireUser(db, req);
     return send(res, 200, kp.suggestProposal());
   }
+  if (pathname === '/api/kp/inputs' && method === 'GET') {
+    const session = requireUser(db, req);
+    return send(res, 200, {inputs: kpInputs.getInputs(db, session.user, url.searchParams.get('clientId'))});
+  }
+  if (pathname === '/api/kp/inputs' && method === 'PUT') {
+    const session = requireUser(db, req);
+    return send(res, 200, kpInputs.saveInputs(db, session.user, await readJson(req, 128 * 1024)));
+  }
+  if (pathname === '/api/kp/inputs/file' && method === 'POST') {
+    const session = requireUser(db, req);
+    return send(res, 200, await kpInputs.saveFile(db, session.user, await readJson(req, 4 * 1024 * 1024)));
+  }
+  if (pathname === '/api/kp/agent' && method === 'POST') {
+    const session = requireUser(db, req);
+    const body = await readJson(req, 256 * 1024);
+    const job = kpAgent.startJob(db, session.user, body, cfg);
+    return send(res, 202, {jobId: job.id, status: 'running'});
+  }
+  const kpAgentJob = pathname.match(/^\/api\/kp\/agent\/([^/]+)$/);
+  if (kpAgentJob && method === 'GET') {
+    const session = requireUser(db, req);
+    return send(res, 200, kpAgent.jobFor(session.user, decodeURIComponent(kpAgentJob[1])));
+  }
   const kpFile = pathname.match(/^\/api\/kp\/files\/([^/]+)$/);
   if (kpFile && method === 'GET') {
     const session = requireUser(db, req);
     const file = kp.fileFor(db, session.user, decodeURIComponent(kpFile[1]));
-    res.writeHead(200, {'Content-Type': 'application/pdf', 'Content-Length': file.bytes.length, 'Content-Disposition': 'inline; filename="' + file.name + '"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'});
+    const isHtml = file.mime === 'text/html';
+    res.writeHead(200, {'Content-Type': isHtml ? 'text/html; charset=utf-8' : 'application/pdf', 'Content-Length': file.bytes.length, 'Content-Disposition': 'inline; filename="' + file.name + '"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', ...(isHtml ? {'Content-Security-Policy': "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals; default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"} : {})});
     return res.end(file.bytes);
   }
 
@@ -691,7 +760,8 @@ async function route(req, res, db, cfg) {
   if (pitchFile && method === 'GET') {
     const session = requireUser(db, req);
     const file = pitch.fileFor(db, session.user, decodeURIComponent(pitchFile[1]));
-    res.writeHead(200, {'Content-Type': 'application/pdf', 'Content-Length': file.bytes.length, 'Content-Disposition': 'inline; filename="' + file.name + '"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'});
+    const isHtml = file.mime === 'text/html';
+    res.writeHead(200, {'Content-Type': isHtml ? 'text/html; charset=utf-8' : 'application/pdf', 'Content-Length': file.bytes.length, 'Content-Disposition': 'inline; filename="' + file.name + '"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', ...(isHtml ? {'Content-Security-Policy': "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals; default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"} : {})});
     return res.end(file.bytes);
   }
   if (pathname === '/api/payments/invoice' && method === 'POST') {
@@ -760,6 +830,75 @@ async function route(req, res, db, cfg) {
     }
   }
 
+  if (pathname === '/api/project-chat/inbox' && method === 'GET') {
+    const session = requireUser(db, req);
+    return send(res, 200, projectChat.inbox(db, session.user));
+  }
+
+  // Чаты проекта: «Обсуждение» (внутреннее) и «Чат с клиентом».
+  const chatMatch = pathname.match(/^\/api\/projects\/([^/]+)\/(chat-summary|discussion|client-chat)(?:\/([^/]+)(?:\/([^/]+))?)?$/);
+  if (chatMatch) {
+    const session = requireUser(db, req);
+    const id = decodeURIComponent(chatMatch[1]);
+    const part = chatMatch[2];
+    const sub = chatMatch[3] ? decodeURIComponent(chatMatch[3]) : '';
+    if (part === 'chat-summary' && !sub && method === 'GET') return send(res, 200, projectChat.summary(db, session.user, id));
+    if (part === 'discussion') {
+      if (!sub && method === 'GET') return send(res, 200, projectChat.discussion(db, session.user, id));
+      if (!sub && method === 'POST') return send(res, 201, projectChat.postDiscussion(db, session.user, id, await readJson(req, 32 * 1024)));
+      if (sub === 'read' && method === 'POST') return send(res, 200, projectChat.markDiscussionRead(db, session.user, id));
+      if (sub && !chatMatch[4] && method === 'DELETE') return send(res, 200, projectChat.deleteDiscussion(db, session.user, id, sub));
+    }
+    if (part === 'client-chat') {
+      const ctx = presaleCtx(db, cfg);
+      if (!sub && method === 'GET') return send(res, 200, projectChat.clientChat(db, session.user, id, ctx));
+      if (sub === 'telegram' && method === 'POST') return send(res, 200, await projectChat.sendTelegram(db, session.user, id, await readJson(req, 32 * 1024), ctx));
+      if (sub === 'mail' && method === 'POST') return send(res, 200, await projectChat.sendMail(db, session.user, id, await readJson(req, 64 * 1024), currentMailer(cfg), ctx));
+      if (sub === 'read' && method === 'POST') return send(res, 200, projectChat.markClientRead(db, session.user, id, ctx));
+      if (sub === 'group') {
+        const gc = tgGroup.createGroupConnect({db, projectChat});
+        const action = chatMatch[4] || '';
+        if (!action && method === 'GET') return send(res, 200, gc.overview(session.user, id, ctx.telegram));
+        if (action === 'check' && method === 'POST') return send(res, 200, await gc.check(session.user, id, await readJson(req, 8 * 1024), ctx.telegram));
+        if (action === 'connect' && method === 'POST') return send(res, 200, await gc.connect(session.user, id, await readJson(req, 8 * 1024), ctx.telegram));
+        if (action === 'disconnect' && method === 'POST') return send(res, 200, gc.disconnect(session.user, id, ctx.telegram));
+        if (action === 'test' && method === 'POST') return send(res, 200, await gc.test(session.user, id, ctx.telegram));
+      }
+    }
+    throw new HttpError(405, 'Метод не поддерживается');
+  }
+
+  if (pathname === '/api/presale' && method === 'GET') {
+    const session = requireUser(db, req);
+    return send(res, 200, presale.overview(db, session.user, presaleCtx(db, cfg)));
+  }
+  if (pathname === '/api/presale/requests' && method === 'POST') {
+    const session = requireUser(db, req);
+    return send(res, 201, presale.create(db, session.user, await readJson(req, 64 * 1024), presaleCtx(db, cfg)));
+  }
+  if (pathname === '/api/presale/mail-check' && method === 'POST') {
+    const session = requireUser(db, req);
+    if (session.user.role !== 'admin') throw new HttpError(403, 'Проверку почты запускает администратор');
+    const inbox = inboxByDb.get(db);
+    if (!inbox || !inbox.settings.configured) throw new HttpError(400, 'Приём писем не подключён: на сервере не задан IMAP_HOST');
+    try { await inbox.pollOnce(); } catch (error) { throw new HttpError(502, String(error?.message || 'Почта не ответила')); }
+    return send(res, 200, {status: inbox.status()});
+  }
+  const presaleMatch = pathname.match(/^\/api\/presale\/requests\/([^/]+)(?:\/(chat|mail|telemost|ai-check|telegram))?$/);
+  if (presaleMatch) {
+    const session = requireUser(db, req);
+    const id = decodeURIComponent(presaleMatch[1]);
+    const ctx = presaleCtx(db, cfg);
+    const sub = presaleMatch[2] || '';
+    if (!sub && method === 'PATCH') return send(res, 200, presale.update(db, session.user, id, await readJson(req, 512 * 1024), ctx));
+    if (sub === 'chat' && method === 'POST') return send(res, 200, presale.chat(db, session.user, id, await readJson(req, 64 * 1024)));
+    if (sub === 'mail' && method === 'POST') return send(res, 200, await presale.sendMail(db, session.user, id, await readJson(req, 64 * 1024), currentMailer(cfg), ctx));
+    if (sub === 'telemost' && method === 'POST') return send(res, 200, await presale.createTelemost(db, session.user, id, ctx));
+    if (sub === 'ai-check' && method === 'POST') return send(res, 200, await presale.aiCheck(db, session.user, id, ctx));
+    if (sub === 'telegram' && method === 'POST') return send(res, 200, presale.linkTelegram(db, session.user, id, await readJson(req, 16 * 1024), ctx));
+    throw new HttpError(405, 'Метод не поддерживается');
+  }
+
   if (method === 'GET' || method === 'HEAD') {
     const file = staticPath(pathname);
     if (!file) {
@@ -802,7 +941,7 @@ function start(overrides = {}) {
   const db = openDatabase(cfg.databasePath);
   migrate(db);
   ensureBoot(db, cfg);
-  const telegram = createTelegram({db, M, store, fetchImpl: globalThis.fetch, envToken: cfg.telegramBotToken || '', mock: cfg.telegramMock === true || cfg.telegramMock === '1'});
+  const telegram = createTelegram({db, M, store, fetchImpl: globalThis.fetch, envToken: cfg.telegramBotToken || '', mock: cfg.telegramMock === true || cfg.telegramMock === '1', canSeeClient: (user, clientId) => presale.canSeeClientChat(db, user, clientId)});
   telegramByDb.set(db, telegram);
   notify.setSender(db, (chatId, text) => {
     if (!telegram.connected()) return;
@@ -821,6 +960,16 @@ function start(overrides = {}) {
   sipuni.start();
   if (cfg.telegramMockSeed === true || cfg.telegramMockSeed === '1') telegram.seedDemo();
   if (cfg.telegramPoll !== false) telegram.start();
+  const inbox = createMailInbox({
+    db,
+    settings: imapSettings(cfg.imapEnv || {}),
+    connect: cfg.imapConnect,
+    knownSender: email => presale.knownSender(db, email),
+    onMessage: message => presale.ingestMail(db, message),
+    log: line => console.log(line),
+  });
+  inboxByDb.set(db, inbox);
+  if (cfg.imapPoll !== false) inbox.start();
   const server = http.createServer((req, res) => handler(db, cfg, req, res));
   server.requestTimeout = 0;
   return new Promise((resolve, reject) => {
@@ -828,11 +977,12 @@ function start(overrides = {}) {
     server.listen(cfg.port, cfg.host, () => {
       const port = server.address().port;
       resolve({
-        server, db, cfg: {...cfg, port}, port, telegram, sipuni, exposure,
+        server, db, cfg: {...cfg, port}, port, telegram, sipuni, exposure, inbox,
         url: `http://${cfg.host}:${port}`,
         close() {
           telegram.stop();
           sipuni.stop();
+          inbox.stop();
           return new Promise((done, fail) => server.close(error => error ? fail(error) : done())).finally(() => db.close());
         },
       });

@@ -2,7 +2,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 function fixture(){const box={window:{}};vm.runInNewContext(fs.readFileSync(__dirname+'/seed.js','utf8'),box);return L.upgrade(M.migrate(JSON.parse(JSON.stringify(box.window.BASE_SEED))))}
 const h=['Компания','Телефон','Результат звонка'],opts={name:'База обзвона',file:'calls.xlsx',fileDate:'2026-11-12',kind:'cold',pipelineId:'outbound',headerRow:1};
 test('Comments classify known outcomes and leave ambiguous/negated statements for review',()=>{
- for(const [text,key] of [['не актуально','irrelevant'],['ж сказала неинтересно','irrelevant'],['отказали','refused'],['уже есть срм','has_crm'],['ждут КП','proposal'],['просит прислать коммерческое предложение','proposal'],['ждут звонка','callback'],['перезвонить завтра','callback'],['не нужно КП','review'],['не отказались','review'],['отказ, но перезвонить завтра','review'],['','review'],['недозвон','review']])assert.equal(L.classifyComment(text),key,text);
+ for(const [text,key] of [['не актуально','irrelevant'],['ж сказала неинтересно','irrelevant'],['отказали','refused'],['уже есть срм','has_crm'],['ждут КП','proposal'],['просит прислать коммерческое предложение','proposal'],['ждут звонка','callback'],['перезвонить завтра','callback'],['не нужно КП','irrelevant'],['не отказались','review'],['отказ, но перезвонить завтра','review'],['','new'],['недозвон','no_answer'],['конт','review'],['что-то непонятное','review']])assert.equal(L.classifyComment(text),key,text);
  assert.equal(L.importComment(['Город','Комментарий','Примечание'],['Ждут КП','отказ','проверить'],['','','']),'отказ\nпроверить');
 });
 test('Grouped import routes only warm outcomes, preserves source/date, permissions and deduplication',()=>{

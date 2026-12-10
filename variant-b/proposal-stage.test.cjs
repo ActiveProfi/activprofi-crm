@@ -26,7 +26,7 @@ test('Proposal stage is inserted before won and does not move existing deals', (
   state.clients.push({id: 'stay', pipelineId: 'custom', stageId: 'a'});
   L.upgrade(state);
   const custom = state.pipelines.find(pipe => pipe.id === 'custom');
-  assert.deepEqual(custom.stages.map(stage => stage.name), ['Старт', 'Отправлено КП', 'Успех', 'Отказ']);
+  assert.deepEqual(custom.stages.map(stage => stage.name), ['Старт', 'Не дозвонились', 'Ждут звонка', 'Ждут КП', 'Отправлено КП', 'Успех', 'Отказ']);
   assert.equal(state.clients.find(client => client.id === 'stay').stageId, 'a');
   assert.equal(kept.stageId, stageBefore);
   L.upgrade(state);

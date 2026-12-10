@@ -119,9 +119,11 @@ async function istokKeys() {
 }
 
 document.addEventListener('change', event => {
+  const listFilter = ['mailing-stage', 'mailing-batch', 'mailing-source', 'mailing-owner'].includes(event.target.id);
   if (event.target.id === 'mailing-stage') mailingStage = event.target.value;
   if (event.target.id === 'mailing-batch') mailingBatch = event.target.value;
   if (event.target.id === 'mailing-source') mailingSource = event.target.value;
   if (event.target.id === 'mailing-owner') mailingOwner = event.target.value;
+  if (listFilter && typeof render === 'function') render();
   if (event.target.id === 'mailing-loss') { mailingLoss = event.target.value; if (typeof render === 'function') render(); }
 });
