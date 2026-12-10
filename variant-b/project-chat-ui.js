@@ -390,7 +390,7 @@ function pcLkHtml(data) {
 
 function pcMyMessagesPage() {
   return `<div class="page-head"><div><h1>Мои сообщения</h1><p>Проекты, где для вас есть сообщение без ответа: во внутреннем чате сотрудников или в чате с клиентом. ${PC_LK_HINT}</p></div></div>
-    <div id="pc-lk-host">${page === 'my-messages' ? pcLkHtml(pcLk.data).replace('<h2>Мои сообщения', '<h2 class="pc-lk-sub">Сообщения без ответа') : pcLkHtml(pcLk.data)}</div>`;
+    <div id="pc-lk-host">${pcLkHtml(pcLk.data)}</div>`;
 }
 
 function pcLkMount() {
@@ -403,7 +403,8 @@ function pcLkMount() {
     host.id = 'pc-lk-host';
     app.insertBefore(host, app.firstChild);
   }
-  host.innerHTML = pcLkHtml(pcLk.data);
+  const html = pcLkHtml(pcLk.data);
+  host.innerHTML = page === 'my-messages' ? html.replace('<h2>Мои сообщения', '<h2 class="pc-lk-sub">Сообщения без ответа') : html;
 }
 
 async function pcLkRefresh(keep) {
