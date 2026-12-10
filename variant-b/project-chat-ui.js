@@ -239,8 +239,6 @@ function pcRenderClient(data, keepForm) {
     if (atBottom) feed.scrollTop = feed.scrollHeight;
     return;
   }
-  const gcInput = $('#pc-gc-input');
-  if (gcInput) pcGroupUi.input = gcInput.value;
   host.innerHTML = `${pcStatusHtml(data)}${pcConnectHtml(data)}<div class="pc-feed" id="pc-client-feed">${pcClientFeedHtml(data)}</div>${pcComposerHtml(data)}`;
   const feed = $('#pc-client-feed');
   if (feed) feed.scrollTop = feed.scrollHeight;
