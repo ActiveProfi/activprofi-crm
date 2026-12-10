@@ -4,6 +4,8 @@
 !/README.md
 !/package.json
 !/.env.example
+!/docs/
+!/docs/*.md
 !/server/
 !/server/**
 !/variant-b/
