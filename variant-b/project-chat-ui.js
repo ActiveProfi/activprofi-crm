@@ -454,17 +454,16 @@ async function pcGroupLoadOverview() {
 }
 
 async function pcGroupAction(kind, id) {
-  pcGroupReadInput();
+  if (kind !== 'pick') pcGroupReadInput();
   pcGroupUi.error = '';
   if (kind !== 'test') pcGroupUi.notice = '';
   if (kind === 'channel') { if (id === 'telegram') pcGroupUi.channel = id; pcGroupRedraw(); return; }
   if (kind === 'open') { pcGroupUi.open = true; await pcGroupLoadOverview(); pcGroupRedraw(); return; }
   if (kind === 'close') { pcGroupUi.open = false; pcGroupUi.check = null; pcGroupRedraw(); return; }
-  if (kind === 'pick') {
-    pcGroupUi.input = id;
-    kind = 'check';
-  }
+  const picked = kind === 'pick';
+  if (picked) kind = 'check';
   if (kind === 'check') {
+    if (picked) pcGroupUi.input = id;
     if (!pcGroupUi.input.trim()) { pcGroupUi.error = 'Введите номер группы (chat_id), @username или выберите группу из списка.'; pcGroupRedraw(); return; }
     try {
       pcGroupUi.check = await pcApi(pcBase() + '/client-chat/group/check', {method: 'POST', body: {input: pcGroupUi.input}});
