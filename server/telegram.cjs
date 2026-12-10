@@ -54,7 +54,7 @@ function createMemoryMock() {
     sent,
     push(update) { queue.push(update); },
     async call(method, body) {
-      if (method === 'getMe') return {ok: true, result: {id: 100, is_bot: true, username: 'activprofi_demo_bot', first_name: 'АктивПрофи'}};
+      if (method === 'getMe') return {ok: true, result: {id: 100, is_bot: true, username: 'activprofi_demo_bot', first_name: 'АктивПрофи', can_read_all_group_messages: false}};
       if (method === 'getUpdates') {
         const offset = Number(body?.offset || 0);
         const batch = queue.filter(item => item.update_id >= offset);
@@ -76,6 +76,16 @@ function createMemoryMock() {
         return {ok: true, result: message};
       }
       if (method === 'getFile') return {ok: true, result: {file_id: body.file_id, file_path: 'docs/note.txt'}};
+      // Учебный режим: группы для окна «Подключить Telegram-группу» задаются через memory.chats / memory.members.
+      if (method === 'getChat') {
+        const chat = (this.chats || []).find(item => String(item.id) === String(body.chat_id) || (item.username && '@' + item.username.toLowerCase() === String(body.chat_id).toLowerCase()));
+        if (!chat) return {ok: false, description: 'Bad Request: chat not found'};
+        return {ok: true, result: chat};
+      }
+      if (method === 'getChatMember') {
+        const status = (this.members || {})[String(body.chat_id)] || 'left';
+        return {ok: true, result: {status, user: {id: 100, is_bot: true}}};
+      }
       return {ok: false, description: 'Метод не поддержан в учебном режиме'};
     },
   };

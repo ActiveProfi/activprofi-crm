@@ -111,18 +111,88 @@ function pcStatusHtml(data) {
     <div><dt>Приём ответов на почту</dt><dd>${data.rights.mail ? receiveHtml : '<span class="muted">нет доступа</span>'}</dd></div></dl>`;
 }
 
+// ---------- Окно «Подключить группу клиента» (Telegram; МАКС — позже) ----------
+const pcGroupUi = {projectId: '', open: false, channel: 'telegram', input: '', check: null, checkedInput: '', error: '', notice: '', overview: null};
+
+function pcGroupResetIfOtherProject(id) {
+  if (pcGroupUi.projectId !== id) Object.assign(pcGroupUi, {projectId: id, open: false, channel: 'telegram', input: '', check: null, checkedInput: '', error: '', notice: '', overview: null});
+}
+
+function pcGroupBotName(data) {
+  return data.telegram.botUsername ? '@' + data.telegram.botUsername : '@CRM_ActivProfi_Bot';
+}
+
+function pcGroupStepsHtml(data) {
+  const bot = esc(pcGroupBotName(data));
+  return `<details class="pc-gc-steps" open><summary>Как подключить — 3 шага</summary><ol>
+    <li>В Telegram откройте группу с клиентом → нажмите на название группы → «Добавить участников» → найдите <b>${bot}</b> → добавьте.</li>
+    <li>Там же откройте список участников → нажмите на ${bot} → «Назначить администратором» → сохраните. Тогда бот видит все сообщения группы (без этого Telegram по умолчанию показывает боту только команды).</li>
+    <li>Напишите в группе любое сообщение, например «тест». Через несколько секунд группа появится в списке ниже — нажмите на неё. Или вставьте номер группы (chat_id) или её @username в поле.</li>
+  </ol><p class="hint">Где взять номер группы: проще всего выбрать её из списка ниже. Если группа публичная, подойдёт её @username или ссылка вида t.me/username. Ссылка-приглашение (t.me/+…) не подходит.</p></details>`;
+}
+
+function pcGroupCheckHtml() {
+  const c = pcGroupUi.check;
+  if (!c) return '';
+  const b = c.bot || {};
+  const rows = [];
+  rows.push(`<div><dt>Группа</dt><dd><b>${esc(c.title)}</b>${c.username ? ' (@' + esc(c.username) + ')' : ''} · номер ${esc(c.chatId)}</dd></div>`);
+  rows.push(`<div><dt>Бот в группе</dt><dd>${b.inGroup ? pcBadge(true, 'да', '') : pcBadge(false, '', 'нет — добавьте бота в группу')}</dd></div>`);
+  rows.push(`<div><dt>Бот администратор</dt><dd>${b.isAdmin ? pcBadge(true, 'да', '') : pcBadge(b.readsAll && b.inGroup, 'нет, но режим приватности выключен — бот видит сообщения', 'нет')}</dd></div>`);
+  rows.push(`<div><dt>Бот видит сообщения группы</dt><dd>${b.seesMessages ? pcBadge(true, 'да', '') : pcBadge(false, '', 'нет — сделайте бота администратором')}</dd></div>`);
+  if (c.link && !c.linkedHere) rows.push(`<div><dt>Уже подключена</dt><dd>${esc(c.link.title)}</dd></div>`);
+  if (c.linkedHere) rows.push(`<div><dt>Уже подключена</dt><dd>к этому проекту</dd></div>`);
+  return `<dl class="pc-status pc-gc-result">${rows.join('')}</dl>`;
+}
+
+function pcGroupRecentHtml() {
+  const list = pcGroupUi.overview?.recent || [];
+  if (!list.length) return '<p class="muted">Бот пока не видел ни одной группы. Добавьте бота в группу и напишите там сообщение.</p>';
+  return `<ul class="pc-gc-recent">${list.map(item => {
+    const busy = item.link && !item.thisProject ? ` <small class="muted">— подключена: ${esc(item.link.title)}</small>` : item.thisProject ? ' <small class="muted">— этот проект</small>' : '';
+    return `<li><button type="button" class="btn tg-pick" data-gc="pick" data-id="${esc(item.chatId)}">${esc(item.title)}</button> <small class="muted">${esc(item.chatId)}</small>${busy}</li>`;
+  }).join('')}</ul>`;
+}
+
 function pcConnectHtml(data) {
   const tg = data.telegram;
-  if (tg.groups.some(group => group.kind === 'project')) {
-    const group = tg.groups.find(item => item.kind === 'project');
-    return data.rights.link ? `<p class="pc-unlink"><button type="button" class="link" data-tg="unlink" data-id="${esc(group.chatId)}">Отвязать группу «${esc(group.title)}»</button></p>` : '';
+  pcGroupResetIfOtherProject(data.project.id);
+  const own = tg.groups.find(item => item.kind === 'project');
+  const channels = (pcGroupUi.overview?.channels) || [{id: 'telegram', label: 'Telegram', available: true}, {id: 'max', label: 'МАКС', available: false}];
+  if (!data.rights.link) {
+    if (own) return '';
+    return `<section class="tg-connect"><h2>Группа клиента не привязана</h2><p>Группу подключает руководитель проекта или администратор.</p><button type="button" class="btn" data-tg="ask" data-scope="project" data-project="${esc(data.project.id)}">Попросить подключить</button></section>`;
   }
-  const bot = tg.botUsername ? '@' + tg.botUsername : '@CRM_ActivProfi_Bot';
-  const steps = `<ol><li>Добавьте ${esc(bot)} в Telegram-группу с клиентом и сделайте его администратором.</li><li>Напишите в группе любое сообщение.</li><li>Группа появится здесь. Нажмите «Подключить».</li></ol>`;
-  if (!tg.connected) return `<section class="tg-connect"><h2>Telegram не подключён</h2><p>Бот ещё не подключён на сервере. Группу клиента можно привязать, когда администратор подключит бота.</p></section>`;
-  if (!data.rights.link) return `<section class="tg-connect"><h2>Группа клиента не привязана</h2><p>Группу подключает руководитель проекта или администратор.</p><button type="button" class="btn" data-tg="ask" data-scope="project" data-project="${esc(data.project.id)}">Попросить подключить</button></section>`;
-  const buttons = tg.candidates.map(chat => `<button type="button" class="btn tg-pick" data-tg="project" data-id="${esc(chat.chatId)}" data-project="${esc(data.project.id)}">Подключить «${esc(chat.title)}»</button>`).join('');
-  return `<section class="tg-connect"><h2>Привязать группу клиента к проекту</h2><p>Переписка группы будет внутри проекта «${esc(data.project.title)}». Одна группа — один проект.</p>${steps}${buttons || '<p class="muted">Новых групп пока нет. После сообщения в группе подождите несколько секунд.</p>'}</section>`;
+  if (!pcGroupUi.open && own) {
+    return `<section class="tg-connect pc-gc-compact"><div class="pc-gc-row"><span>Группа Telegram: <b>«${esc(own.title)}»</b></span>
+      <button type="button" class="btn" data-gc="test">Отправить тестовое сообщение</button>
+      <button type="button" class="btn" data-gc="open">Настроить подключение</button></div>
+      ${pcGroupUi.notice ? `<p class="pc-gc-notice">${esc(pcGroupUi.notice)}</p>` : ''}${pcGroupUi.error ? `<p class="form-error">${esc(pcGroupUi.error)}</p>` : ''}</section>`;
+  }
+  const tabs = `<div class="pc-gc-channels" role="tablist">${channels.map(ch => `<button type="button" class="pc-gc-channel ${pcGroupUi.channel === ch.id ? 'active' : ''}" data-gc="channel" data-id="${esc(ch.id)}" ${ch.available ? '' : 'disabled'}>${esc(ch.label)}${ch.available ? '' : ' <small>скоро</small>'}</button>`).join('')}</div>`;
+  if (!tg.connected) return `<section class="tg-connect pc-gc"><h2>Подключить группу клиента</h2>${tabs}<p>Бот ещё не подключён на сервере. Группу клиента можно подключить, когда администратор подключит бота.</p></section>`;
+  const checked = pcGroupUi.check && pcGroupUi.checkedInput === pcGroupUi.input.trim();
+  const elsewhere = checked && pcGroupUi.check.link && !pcGroupUi.check.linkedHere;
+  const canConnect = checked && pcGroupUi.check.bot?.inGroup && !pcGroupUi.check.linkedHere;
+  const connectedBlock = own ? `<div class="pc-gc-connected"><p>Сейчас подключена группа <b>«${esc(own.title)}»</b> (номер ${esc(own.chatId)}).</p><div class="pc-gc-row">
+      <button type="button" class="btn" data-gc="test">Отправить тестовое сообщение</button>
+      <button type="button" class="btn" data-gc="disconnect">Отключить</button></div></div>` : '<p class="muted">Группа к этому проекту пока не подключена.</p>';
+  return `<section class="tg-connect pc-gc"><div class="pc-gc-head"><h2>Подключить группу клиента</h2>${own ? '<button type="button" class="link" data-gc="close">Свернуть</button>' : ''}</div>${tabs}
+    ${connectedBlock}
+    <h3>${own ? 'Подключить другую группу' : 'Telegram-группа'}</h3>
+    ${pcGroupStepsHtml(data)}
+    <label class="field">Номер группы (chat_id), @username или ссылка t.me/…<input id="pc-gc-input" value="${esc(pcGroupUi.input)}" placeholder="-1001234567890 или @username" autocomplete="off" spellcheck="false"></label>
+    <div class="pc-gc-row">
+      <button type="button" class="btn" data-gc="check">Проверить</button>
+      <button type="button" class="btn primary" data-gc="connect" ${canConnect && !elsewhere ? '' : 'disabled'}>Подключить</button>
+      ${elsewhere && pcGroupUi.check.bot?.inGroup ? '<button type="button" class="btn" data-gc="replace">Перенести сюда</button>' : ''}
+    </div>
+    ${pcGroupUi.error ? `<p class="form-error">${esc(pcGroupUi.error)}</p>` : ''}
+    ${pcGroupUi.notice ? `<p class="pc-gc-notice">${esc(pcGroupUi.notice)}</p>` : ''}
+    ${checked ? pcGroupCheckHtml() : ''}
+    <h3>Группы, которые бот уже видел</h3>
+    ${pcGroupRecentHtml()}
+  </section>`;
 }
 
 function pcFeedItem(item) {
@@ -161,7 +231,7 @@ function pcRenderClient(data, keepForm) {
   const host = $('#pc-client-host');
   if (!host) return;
   pcState.client = data;
-  const settled = !$('#pc-client-form textarea')?.value;
+  const settled = !$('#pc-client-form textarea')?.value && document.activeElement?.id !== 'pc-gc-input';
   if (keepForm && $('#pc-client-feed') && !(settled && pcState.statusChanged)) {
     const feed = $('#pc-client-feed');
     const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40;
@@ -169,6 +239,8 @@ function pcRenderClient(data, keepForm) {
     if (atBottom) feed.scrollTop = feed.scrollHeight;
     return;
   }
+  const gcInput = $('#pc-gc-input');
+  if (gcInput) pcGroupUi.input = gcInput.value;
   host.innerHTML = `${pcStatusHtml(data)}${pcConnectHtml(data)}<div class="pc-feed" id="pc-client-feed">${pcClientFeedHtml(data)}</div>${pcComposerHtml(data)}`;
   const feed = $('#pc-client-feed');
   if (feed) feed.scrollTop = feed.scrollHeight;
@@ -182,6 +254,7 @@ async function pcLoadClient(keep) {
   pcState.statusChanged = Boolean(keep) && pcState.statusSig !== undefined && pcState.statusSig !== statusSig;
   pcState.statusSig = statusSig;
   pcState.sig.client = signature;
+  if (data.rights.link && (!pcGroupUi.overview || pcGroupUi.projectId !== data.project.id)) { pcGroupResetIfOtherProject(data.project.id); await pcGroupLoadOverview(); }
   pcRenderClient(data, keep);
   if (data.feed.some(item => item.channel === 'telegram')) {
     pcApi(pcBase() + '/client-chat/read', {method: 'POST', body: {}}).then(() => { if (typeof telegramTick === 'function') telegramTick().catch(() => {}); }).catch(() => {});
@@ -359,3 +432,113 @@ function pcTeamChatPage() {
 function pcDashBanner(p) {
   return `<section class="pc-dash-banner"><div><b>Внутренний чат сотрудников</b><span>Только для сотрудников, клиент не видит, никуда не отправляется.</span></div><button type="button" class="btn primary" data-action="project-tab" data-id="discussions">Открыть внутренний чат</button></section>`;
 }
+
+// ---------- Действия окна подключения группы ----------
+function pcGroupReadInput() {
+  const input = $('#pc-gc-input');
+  if (input) pcGroupUi.input = input.value;
+}
+
+function pcGroupRedraw() {
+  if (pcState.client) pcRenderClient(pcState.client, false);
+  const input = $('#pc-gc-input');
+  if (input && document.activeElement !== input && pcGroupUi.focusInput) { input.focus(); pcGroupUi.focusInput = false; }
+}
+
+async function pcGroupLoadOverview() {
+  try {
+    pcGroupUi.overview = await pcApi(pcBase() + '/client-chat/group');
+  } catch (error) {
+    pcGroupUi.overview = null;
+  }
+}
+
+async function pcGroupAction(kind, id) {
+  pcGroupReadInput();
+  pcGroupUi.error = '';
+  if (kind !== 'test') pcGroupUi.notice = '';
+  if (kind === 'channel') { if (id === 'telegram') pcGroupUi.channel = id; pcGroupRedraw(); return; }
+  if (kind === 'open') { pcGroupUi.open = true; await pcGroupLoadOverview(); pcGroupRedraw(); return; }
+  if (kind === 'close') { pcGroupUi.open = false; pcGroupUi.check = null; pcGroupRedraw(); return; }
+  if (kind === 'pick') {
+    pcGroupUi.input = id;
+    kind = 'check';
+  }
+  if (kind === 'check') {
+    if (!pcGroupUi.input.trim()) { pcGroupUi.error = 'Введите номер группы (chat_id), @username или выберите группу из списка.'; pcGroupRedraw(); return; }
+    try {
+      pcGroupUi.check = await pcApi(pcBase() + '/client-chat/group/check', {method: 'POST', body: {input: pcGroupUi.input}});
+      pcGroupUi.checkedInput = pcGroupUi.input.trim();
+    } catch (error) {
+      pcGroupUi.check = null;
+      pcGroupUi.error = error.message;
+    }
+    pcGroupRedraw();
+    return;
+  }
+  if (kind === 'connect' || kind === 'replace') {
+    const ref = pcGroupUi.check?.chatId || pcGroupUi.input;
+    try {
+      const result = await pcApi(pcBase() + '/client-chat/group/connect', {method: 'POST', body: {chatId: ref, replace: kind === 'replace'}});
+      pcGroupUi.notice = 'Группа «' + result.group.title + '» подключена к проекту.';
+      pcGroupUi.check = null;
+      pcGroupUi.input = '';
+      pcState.client = result.chat;
+      await pcGroupLoadOverview();
+    } catch (error) {
+      pcGroupUi.error = error.message;
+    }
+    pcGroupRedraw();
+    return;
+  }
+  if (kind === 'disconnect') {
+    if (!confirm('Отключить группу от этого проекта? Сообщения из неё перестанут попадать в проект.')) return;
+    try {
+      const result = await pcApi(pcBase() + '/client-chat/group/disconnect', {method: 'POST', body: {}});
+      pcState.client = result.chat;
+      pcGroupUi.notice = 'Группа отключена от проекта.';
+      pcGroupUi.open = true;
+      await pcGroupLoadOverview();
+    } catch (error) {
+      pcGroupUi.error = error.message;
+    }
+    pcGroupRedraw();
+    return;
+  }
+  if (kind === 'test') {
+    const group = pcState.client?.telegram?.groups?.find(item => item.kind === 'project');
+    if (!group) { pcGroupUi.error = 'Сначала подключите группу.'; pcGroupRedraw(); return; }
+    if (!confirm('Отправить тестовое сообщение в группу «' + group.title + '»? Его увидят все участники группы, включая клиента.')) return;
+    try {
+      const result = await pcApi(pcBase() + '/client-chat/group/test', {method: 'POST', body: {}});
+      pcState.client = result.chat;
+      pcGroupUi.notice = 'Тестовое сообщение отправлено в группу «' + result.group.title + '».';
+    } catch (error) {
+      pcGroupUi.error = error.message;
+    }
+    pcGroupRedraw();
+  }
+}
+
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-gc]');
+  if (!button || button.disabled) return;
+  event.preventDefault();
+  pcGroupAction(button.dataset.gc, button.dataset.id || '').catch(error => { pcGroupUi.error = error.message; pcGroupRedraw(); });
+});
+
+document.addEventListener('input', event => {
+  if (event.target?.id === 'pc-gc-input') {
+    pcGroupUi.input = event.target.value;
+    // Проверка устарела, если текст изменили: кнопку «Подключить» снова выключаем.
+    const connect = $('[data-gc="connect"]');
+    if (connect && pcGroupUi.checkedInput !== pcGroupUi.input.trim()) connect.disabled = true;
+  }
+});
+
+document.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && event.target?.id === 'pc-gc-input') {
+    event.preventDefault();
+    pcGroupAction('check', '').catch(() => {});
+  }
+});

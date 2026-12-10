@@ -374,4 +374,4 @@ function markClientRead(db, user, projectId, ctx = {}) {
   return {ok: true};
 }
 
-module.exports = {discussion, postDiscussion, deleteDiscussion, markDiscussionRead, summary, clientChat, sendTelegram, sendMail, markClientRead, discussionAccess, clientRights, mentionsIn, inbox};
+module.exports = {readState, discussion, postDiscussion, deleteDiscussion, markDiscussionRead, summary, clientChat, sendTelegram, sendMail, markClientRead, discussionAccess, clientRights, mentionsIn, inbox};

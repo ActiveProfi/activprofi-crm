@@ -24,6 +24,7 @@ const {createLoginGuard, LOCK_MESSAGE} = require('./login-guard.cjs');
 const notify = require('./notify.cjs');
 const presale = require('./presale.cjs');
 const projectChat = require('./project-chat.cjs');
+const tgGroup = require('./tg-group.cjs');
 const employees = require('./employees.cjs');
 const {imapSettings, createMailInbox} = require('./imap.cjs');
 
@@ -854,6 +855,15 @@ async function route(req, res, db, cfg) {
       if (sub === 'telegram' && method === 'POST') return send(res, 200, await projectChat.sendTelegram(db, session.user, id, await readJson(req, 32 * 1024), ctx));
       if (sub === 'mail' && method === 'POST') return send(res, 200, await projectChat.sendMail(db, session.user, id, await readJson(req, 64 * 1024), currentMailer(cfg), ctx));
       if (sub === 'read' && method === 'POST') return send(res, 200, projectChat.markClientRead(db, session.user, id, ctx));
+      if (sub === 'group') {
+        const gc = tgGroup.createGroupConnect({db, projectChat});
+        const action = chatMatch[4] || '';
+        if (!action && method === 'GET') return send(res, 200, gc.overview(session.user, id, ctx.telegram));
+        if (action === 'check' && method === 'POST') return send(res, 200, await gc.check(session.user, id, await readJson(req, 8 * 1024), ctx.telegram));
+        if (action === 'connect' && method === 'POST') return send(res, 200, await gc.connect(session.user, id, await readJson(req, 8 * 1024), ctx.telegram));
+        if (action === 'disconnect' && method === 'POST') return send(res, 200, gc.disconnect(session.user, id, ctx.telegram));
+        if (action === 'test' && method === 'POST') return send(res, 200, await gc.test(session.user, id, ctx.telegram));
+      }
     }
     throw new HttpError(405, 'Метод не поддерживается');
   }
