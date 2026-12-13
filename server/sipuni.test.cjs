@@ -61,6 +61,48 @@ async function login(port, loginName, password) {
   return response.cookie.split(';')[0];
 }
 
+test('BS-01: Sipuni rejects NUL before truncation and continues valid CSV rows without redialing', async t => {
+  const databasePath = baseDb();
+  let calls = 0;
+  const app = await start({
+    host: '127.0.0.1', port: 0, databasePath, sessionDays: 2, seedDemo: false,
+    telegramMock: true, telegramPoll: false, imapPoll: false, sipuniSync: false,
+    sipuniUser: '012345', sipuniSecret: 'test-secret', sipuniWebhookToken: 'test-hook',
+    sipuniFetch: async () => {
+      calls++;
+      return Response.json({success: true, call_id: 'order\0suffix'});
+    },
+  });
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(path.dirname(databasePath), {recursive: true, force: true});
+  });
+  const cookie = await login(app.port, 'elena', 'elena-pass-1');
+  const callState = () => ({
+    calls: app.db.all('SELECT * FROM sipuni_calls'),
+    unknown: app.db.all('SELECT * FROM sipuni_unknown'),
+    notifications: app.db.all('SELECT * FROM notifications'),
+    notes: store.load(app.db).clients.find(client => client.id === 'anna').notes,
+  });
+  const before = callState();
+  const called = await request(app.port, 'POST', '/api/sipuni/call', {
+    cookie, headers: browser, body: {clientId: 'anna', confirmName: 'Анна', confirmPhone: '+7 999 000-00-01'},
+  });
+  assert.equal(called.status, 200);
+  assert.match(called.json.message, /Звонок заказан.*не сохранила/);
+  assert.equal(calls, 1);
+  const event = app.sipuni.ingest({token: 'test-hook', call_id: 'order\0bad', src_type: '1', dst_type: '2'});
+  assert.equal(event.status, 400);
+  const header = 'Тип;Статус;Время;Откуда;Куда;ID записи;Запись существует;ID заказа звонка';
+  const row = (record, order) => 'Входящий;Не отвечен;23.11.2026 10:00:00;79990000001;201;' + record + ';1;' + order;
+  const bad = 'x'.repeat(80) + '\0suffix';
+  assert.equal(app.sipuni.importCsv([header, row(bad, 'order'), row('rec', bad)].join('\n')).imported, 0);
+  assert.deepEqual(callState(), before);
+  const mixed = [header, row('rec1', 'order'), row('rec\0bad', 'order'), row('rec2', 'order2')];
+  assert.equal(app.sipuni.importCsv(mixed.join('\n')).imported, 2);
+  assert.deepEqual(app.db.all('SELECT record_id FROM sipuni_calls ORDER BY call_id').map(r => r.record_id), ['rec1', 'rec2']);
+});
+
 test('callback rings the manager first, and only for her own client', async () => {
   const databasePath = baseDb();
   const app = await start({host: '127.0.0.1', port: 0, databasePath, seedDemo: false, adminLogin: 'admin', adminPassword: 'admin-pass-1', adminName: 'Админ', sessionDays: 2, cookieSecure: false, telegramMock: true, telegramPoll: false, telegramBotToken: '', sipuniUser: '012345', sipuniSecret: 'test-secret', sipuniMock: true, sipuniSync: false});

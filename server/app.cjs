@@ -133,11 +133,47 @@ async function readSipuniEvent(req, url) {
   return {...fields, ...body};
 }
 
+// References without the usual id / *Id / *Ids suffix, including board links.
+const referenceFields = new Set([
+  'project', 'members', 'group', 'from', 'to', 'actor', 'author', 'by',
+  'createdBy', 'updatedBy', 'assignedBy', 'readBy', 'devStage', 'timesheetRemove',
+]);
+
+function checkIdentifiers(body) {
+  const pending = [{item: body, reference: false}];
+  while (pending.length) {
+    const {item, reference} = pending.pop();
+    if (!item || typeof item !== 'object') continue;
+    if (Array.isArray(item)) {
+      for (const value of item) {
+        if (reference) checkIdentifier(value);
+        if (value && typeof value === 'object') pending.push({item: value, reference});
+      }
+      continue;
+    }
+    for (const key of Object.keys(item)) {
+      const value = item[key];
+      checkIdentifier(key);
+      const isReference = /^(?:id|ids)$|(?:Id|_id)s?$/.test(key) || referenceFields.has(key);
+      if (isReference) checkIdentifier(value);
+      if (value && typeof value === 'object') pending.push({item: value, reference: isReference});
+    }
+  }
+}
+
+function checkIdentifier(value) {
+  if (typeof value === 'string' && value.includes('\0')) throw new HttpError(400, 'Недопустимый символ в идентификаторе');
+}
+
 async function readJson(req, limit = 32 * 1024 * 1024) {
   const raw = await readBody(req, limit);
   if (!raw.length) return {};
-  try { return JSON.parse(raw.toString('utf8')); }
+  let body;
+  try { body = JSON.parse(raw.toString('utf8')); }
   catch { throw new HttpError(400, 'Некорректный JSON'); }
+  // JSON can only contain a NUL in escaped form. Skip the walk for ordinary requests.
+  if (raw.includes('\\u0000')) checkIdentifiers(body);
+  return body;
 }
 
 function assertBrowser(req) {
@@ -205,6 +241,7 @@ async function route(req, res, db, cfg) {
   const method = req.method || 'GET';
   const pathname = url.pathname;
   const api = pathname === '/api' || pathname.startsWith('/api/');
+  if (api && pathname.includes('%00')) throw new HttpError(400, 'Недопустимый символ в идентификаторе');
 
   // Форма входа без скрипта не должна разбирать пароль и ставить куку. Просто вернуть на главную.
   if (method === 'POST' && !api) {
@@ -246,6 +283,7 @@ async function route(req, res, db, cfg) {
   if (pathname === '/api/sipuni/event' && (method === 'GET' || method === 'POST')) {
     const sipuni = sipuniByDb.get(db);
     const fields = await readSipuniEvent(req, url);
+    checkIdentifiers(fields);
     const result = sipuni.ingest(fields);
     return send(res, result.status || 200, {success: result.success === true});
   }

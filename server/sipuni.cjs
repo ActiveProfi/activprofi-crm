@@ -165,6 +165,10 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
   }
 
   function applyCall(call) {
+    // Validate before truncation and before replacing a pending call.
+    if (call.callId.includes('\0') || call.recordId.includes('\0')) return null;
+    call.callId = call.callId.slice(0, 80);
+    call.recordId = call.recordId.slice(0, 80);
     let events = [];
     const result = db.transaction(() => {
       const state = store.load(db);
@@ -289,7 +293,7 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
 
   function ingest(fields) {
     if (!webhookToken || String(fields.token || '') !== webhookToken) return {success: false, status: 403};
-    const callId = String(fields.call_id || '').trim().slice(0, 80);
+    const callId = String(fields.call_id || '').trim();
     if (!callId) return {success: true, status: 200};
     const srcExternal = String(fields.src_type) === '1';
     const dstExternal = String(fields.dst_type) === '1';
@@ -305,7 +309,7 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
     const phone = direction === 'in' ? fields.src_num : fields.dst_num;
     const extension = direction === 'in' ? (fields.short_dst_num || fields.dst_num) : (fields.short_src_num || fields.src_num);
     const at = Number(fields.timestamp) ? new Date(Number(fields.timestamp) * 1000).toISOString() : new Date().toISOString();
-    applyCall({
+    const saved = applyCall({
       callId,
       direction,
       status,
@@ -316,7 +320,7 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
       recordId: '',
       recordUrl,
     });
-    return {success: true, status: 200};
+    return saved ? {success: true, status: 200} : {success: false, status: 400};
   }
 
   function importCsv(csv) {
@@ -343,8 +347,8 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
       const exists = cell(row, /запись существует/);
       const keepRecord = recordId && exists !== '0' && !/^нет$/i.test(exists);
       const orderId = cell(row, /id заказа/) || (keepRecord ? 'rec-' + recordId : `csv:${cell(row, /^время$/)}:${from}:${to}`);
-      applyCall({
-        callId: String(orderId).slice(0, 80),
+      const saved = applyCall({
+        callId: String(orderId),
         direction,
         status,
         duration: parseDuration(cell(row, /длительность разговора/) || cell(row, /длительность звонка/)),
@@ -352,10 +356,10 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
         extension: extension.slice(0, 8),
         agentText: String(agentText || '').slice(0, 80),
         at: parseStamp(cell(row, /^время$/)),
-        recordId: keepRecord ? recordId.slice(0, 80) : '',
+        recordId: keepRecord ? recordId : '',
         recordUrl: '',
       });
-      count += 1;
+      if (saved) count += 1;
     }
     return {imported: count};
   }
@@ -398,8 +402,8 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
     const digits = normalizePhone(snapshot.phone);
     if (digits.length < 10) throw new HttpError(400, 'Некорректный телефон');
     const data = await callback(digits, snapshot.extension);
-    applyCall({
-      callId: String(data.id || data.call_id || ('order-' + crypto.randomBytes(4).toString('hex'))).slice(0, 80),
+    const saved = applyCall({
+      callId: String(data.id || data.call_id || ('order-' + crypto.randomBytes(4).toString('hex'))),
       direction: 'out',
       status: 'заказан',
       duration: 0,
@@ -411,7 +415,9 @@ function createSipuni({db, M, user = '', secret = '', webhookToken = '', mock = 
       recordId: '',
       recordUrl: '',
     });
-    return {message: 'Звоним: ' + snapshot.name + ', ' + snapshot.phone, ...workspacePayload(db, sessionUser)};
+    const message = saved ? 'Звоним: ' + snapshot.name + ', ' + snapshot.phone
+      : 'Звонок заказан. CRM не сохранила его из-за некорректного идентификатора Sipuni.';
+    return {message, ...workspacePayload(db, sessionUser)};
   }
 
   async function test(sessionUser) {

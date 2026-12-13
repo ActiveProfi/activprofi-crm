@@ -4,13 +4,13 @@ function deliveryBoard(){
  const mine=!M.has(state,u(),'tasks.all');
  return heading('Разработка','Проект идёт от выигранной сделки до техподдержки. Карточку можно перетащить или перевести списком.',mine?'':action('Задача разработчику','dev-task','',true))+`<p class="hint">${mine?'Вы видите проекты, в которых участвуете, и только свои задачи.':'Админ, проджект-менеджер и начальник разработки видят все проекты и все задачи. Разработчик видит только свои.'}</p><div class="funnel-board dev-board">${stages.map((stage,index)=>{
   const cards=projects.filter(project=>DeliveryModel.stageById(project.devStage)?.id===stage.id||(!DeliveryModel.stageById(project.devStage)&&stage.id==='dev-start'));
-  return `<section class="stage-column" data-drop-dev="${stage.id}" aria-label="${stage.name}"><div class="stage-head"><h3>${index} · ${esc(stage.name)} <span>${cards.length}</span></h3></div>${cards.map(project=>deliveryCard(project)).join('')}${cards.length?'':'<p class="drop-hint">Переместите проект сюда</p>'}</section>`;
+  return `<section class="stage-column" data-drop-dev="${esc(stage.id)}" aria-label="${stage.name}"><div class="stage-head"><h3>${index} · ${esc(stage.name)} <span>${cards.length}</span></h3></div>${cards.map(project=>deliveryCard(project)).join('')}${cards.length?'':'<p class="drop-hint">Переместите проект сюда</p>'}</section>`;
  }).join('')}</div>`;
 }
 function deliveryCard(project){
  const tasks=vt().filter(task=>task.projectId===project.id);
  const move=DeliveryModel.canMove(state,u(),project.id);
- return `<article class="dev-card"${move?' draggable="true"':''} data-drag-project="${project.id}"><strong>${esc(project.title)}</strong><p>${esc(project.client||'Заказчик не указан')}</p><small>${tasks.length?tasks.length+' '+(M.has(state,u(),'tasks.all')?'задач':'ваших задач'):'Задач пока нет'}</small><div class="actions">${action('Открыть','project',project.id)}${M.canAssign(state,u(),project.id)?action('Задача','dev-task',project.id):''}</div>${move?`<label class="field dev-move">Перевести на этап<select class="dev-stage" data-id="${project.id}" aria-label="Этап проекта ${esc(project.title)}">${DeliveryModel.stages.map(stage=>option(stage.id,stage.name,project.devStage||'dev-start')).join('')}</select></label>`:''}</article>`;
+ return `<article class="dev-card"${move?' draggable="true"':''} data-drag-project="${esc(project.id)}"><strong>${esc(project.title)}</strong><p>${esc(project.client||'Заказчик не указан')}</p><small>${tasks.length?tasks.length+' '+(M.has(state,u(),'tasks.all')?'задач':'ваших задач'):'Задач пока нет'}</small><div class="actions">${action('Открыть','project',project.id)}${M.canAssign(state,u(),project.id)?action('Задача','dev-task',project.id):''}</div>${move?`<label class="field dev-move">Перевести на этап<select class="dev-stage" data-id="${esc(project.id)}" aria-label="Этап проекта ${esc(project.title)}">${DeliveryModel.stages.map(stage=>option(stage.id,stage.name,project.devStage||'dev-start')).join('')}</select></label>`:''}</article>`;
 }
 function deliveryTaskForm(projectId){
  const projects=vp().filter(project=>M.canAssign(state,u(),project.id));

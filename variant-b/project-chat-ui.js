@@ -44,7 +44,7 @@ function projectDiscussionView() {
 
 function pcDiscussionFeed(data) {
   return data.messages.length
-    ? data.messages.map(item => `<article class="pc-msg ${item.mine ? 'mine' : ''}" data-pc-msg="${esc(String(item.id))}"><div class="pc-msg-head"><strong>${esc(item.author)}</strong>${item.roleLabel ? `<span class="pc-role">${esc(item.roleLabel)}</span>` : ''}<time>${esc(pcWhen(item.at))}</time>${item.canDelete ? `<button type="button" class="link pc-del" data-pc="delete" data-id="${item.id}" aria-label="Удалить сообщение">удалить</button>` : ''}</div><p>${pcText(item.text, data.people)}</p></article>`).join('')
+    ? data.messages.map(item => `<article class="pc-msg ${item.mine ? 'mine' : ''}" data-pc-msg="${esc(String(item.id))}"><div class="pc-msg-head"><strong>${esc(item.author)}</strong>${item.roleLabel ? `<span class="pc-role">${esc(item.roleLabel)}</span>` : ''}<time>${esc(pcWhen(item.at))}</time>${item.canDelete ? `<button type="button" class="link pc-del" data-pc="delete" data-id="${esc(item.id)}" aria-label="Удалить сообщение">удалить</button>` : ''}</div><p>${pcText(item.text, data.people)}</p></article>`).join('')
     : '<p class="muted pc-empty">Пока сообщений нет — напишите первым. Сообщение увидит только команда проекта.</p>';
 }
 
@@ -202,7 +202,7 @@ function pcFeedItem(item) {
   let text = String(item.text || '');
   if (out && item.channel === 'telegram' && text.startsWith(item.author + ':\n')) text = text.slice(item.author.length + 2);
   const flag = item.status === 'draft' ? '<span class="pc-state off">не отправлено: почта не подключена</span>' : item.status === 'error' ? `<span class="pc-state off">ошибка${item.error ? ': ' + esc(item.error) : ''}</span>` : '';
-  const file = item.fileId ? `<div><a href="/api/telegram/files/${item.fileId}">Скачать ${esc(item.fileName || 'файл')}</a></div>` : '';
+  const file = item.fileId ? `<div><a href="/api/telegram/files/${encodeURIComponent(item.fileId)}">Скачать ${esc(item.fileName || 'файл')}</a></div>` : '';
   const meta = item.channel === 'email' ? (item.subject ? 'тема: ' + esc(item.subject) : '') : (item.group ? 'группа «' + esc(item.group) + '»' : '');
   return `<article data-pc-msg="${esc(String(item.id))}" class="pc-msg client-${out ? 'out' : 'in'}"><div class="pc-msg-head"><strong>${esc(item.author)}</strong><span class="pc-chan ${item.channel}">${channel}</span><span class="pc-role">${out ? 'мы → клиенту' : 'от клиента'}</span><time>${esc(pcWhen(item.at))}</time></div>${meta ? `<small>${meta}</small>` : ''}<p>${esc(text)}</p>${file}${flag}</article>`;
 }

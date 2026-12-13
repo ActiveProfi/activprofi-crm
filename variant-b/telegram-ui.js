@@ -78,7 +78,7 @@ function telegramMessagesHtml(messages) {
     const staff = !mine && (item.fromCrm || item.crmUserId);
     const kind = mine ? 'mine' : staff ? 'staff' : 'guest';
     const reply = item.replyTo ? byId.get(String(item.replyTo)) : null;
-    const file = item.hasFile ? `<div><a href="/api/telegram/files/${item.id}">Скачать ${esc(item.fileName || 'файл')}</a></div>` : '';
+    const file = item.hasFile ? `<div><a href="/api/telegram/files/${encodeURIComponent(item.id)}">Скачать ${esc(item.fileName || 'файл')}</a></div>` : '';
     const role = mine ? 'вы' : staff ? 'сотрудник' : 'не из CRM';
     return `<article class="tg-msg ${kind}"><small>${esc(item.author)}${item.username ? ' · @' + esc(item.username) : ''} · ${role} · ${esc(telegramWhen(item.sentAt))}${item.edited ? ' · изменено' : ''}</small>${reply ? `<p class="tg-reply">Ответ на: ${esc(telegramBody(reply))}</p>` : ''}<p>${esc(telegramBody(item))}</p>${file}</article>`;
   }).join('');

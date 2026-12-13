@@ -66,6 +66,74 @@ async function login(port, loginName, password) {
   return cookieOf(response);
 }
 
+test('BS-01: reject NUL in identifiers and references before any write', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {port, db} = app;
+  const cookie = await login(port, 'admin', 'admin-pass-1');
+  const headers = {'X-Requested-With': 'ActivProfi'};
+  const load = async () => (await request(port, 'GET', '/api/workspace', {cookie})).json;
+  const original = await load();
+  const invalid = 'prefix\0suffix';
+  const client = original.state.clients[0];
+  const record = {kind: 'client', id: client.id, rev: client.recordRev || 1, data: {...client, name: 'Rejected'}};
+  const reject = async (method, route, body) => {
+    const changes = () => db.get('SELECT total_changes() AS n').n;
+    const before = changes();
+    const response = await request(port, method, route, {headers, cookie, body});
+    assert.equal(response.status, 400, route);
+    assert.match(response.json.error, /идентификатор/);
+    assert.equal(changes(), before);
+  };
+  await reject('POST', '/api/records', {items: [record, {...record, id: invalid}]});
+  await reject('PATCH', '/api/clients/prefix%00suffix', {name: 'Rejected'});
+  await reject('PATCH', '/api/clients/' + encodeURIComponent(client.id), {ownerId: invalid});
+  await reject('POST', '/api/sipuni/event', {call_id: invalid});
+  for (const patch of [
+    {members: [invalid]}, {board: {objects: [{id: invalid}]}},
+    {board: {assets: [{fileId: invalid}]}}, {board: {links: [{from: invalid}]}},
+    {board: {notes: [{id: [[invalid]]}]}},
+  ]) {
+    const workspace = structuredClone(original);
+    Object.assign(workspace.state.projects[0], patch);
+    await reject('PUT', '/api/workspace', workspace);
+    await reject('POST', '/api/migration/import', workspace);
+  }
+  assert.deepEqual(await load(), original);
+});
+
+test('BS-01: preserve distinct client IDs, references and ordinary text across API and SQLite', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {port, db} = app;
+  const cookie = await login(port, 'admin', 'admin-pass-1');
+  const headers = {'X-Requested-With': 'ActivProfi'};
+  const {state} = (await request(port, 'GET', '/api/workspace', {cookie})).json;
+  const pipe = state.pipelines[0];
+  const ids = ['abc', 'abc\ufffddef', 'abc\\u0000def', 'abc\rdef', 'abc\ndef', 'abc\r\ndef', 'Ж"&<>\'[]:#'];
+  const items = ids.map((id, i) => ({
+    kind: 'client', id, rev: 0,
+    data: {id, name: 'BS-01 ' + i, comment: 'free\0text', phone: '+7999555010' + i,
+      ownerId: 'admin', pipelineId: pipe.id, stageId: pipe.stages[0].id},
+  }));
+  const saved = await request(port, 'POST', '/api/records', {cookie, headers, body: {items}});
+  assert.equal(saved.status, 200, saved.json.error);
+  for (const {id, data} of items) {
+    const result = await request(port, 'GET', '/api/clients/' + encodeURIComponent(id), {cookie});
+    assert.equal(result.json.client.id, id);
+    assert.equal(result.json.client.name, data.name);
+    assert.equal(result.json.client.comment, data.comment);
+    assert.equal(db.get('SELECT id FROM clients WHERE id = ?', id).id, id);
+    assert.equal(db.get('SELECT client_id FROM contact_keys WHERE client_id = ?', id).client_id, id);
+  }
+});
+
 test('deactivation atomically revokes only the employee sessions and reactivation requires login', async t => {
   const {app, dir} = await listen();
   t.after(async () => {
