@@ -112,6 +112,7 @@ function present(state, user) {
       const copy = structuredClone(item);
       delete copy.password;
       delete copy.password_hash;
+      if (user.role !== 'admin') delete copy.accountDisabled;
       return copy;
     }),
     rolePermissions: structuredClone(view.rolePermissions || {}),

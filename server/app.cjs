@@ -256,7 +256,7 @@ async function route(req, res, db, cfg) {
     if (loginGuard.status(ip, login).locked) throw new HttpError(429, LOCK_MESSAGE);
     const found = store.findUserByLogin(db, login);
     const hash = found?.password_hash || (dummyHash ||= hashPassword('not-a-real-password'));
-    const ok = verifyPassword(body.password || '', hash) && !!found;
+    const ok = verifyPassword(body.password || '', hash) && found && !found.user.accountDisabled;
     if (!ok) {
       loginGuard.fail(ip, login);
       throw new HttpError(401, 'Неверный логин или пароль');
@@ -315,6 +315,31 @@ async function route(req, res, db, cfg) {
     const body = await readJson(req);
     if (!body.state || typeof body.state !== 'object') throw new HttpError(400, 'Нет данных для сохранения');
     return send(res, 200, mergeWorkspace(db, session.user, body.revision, body.state));
+  }
+
+  if (pathname === '/api/employees/access' && method === 'POST') {
+    const {id, accountDisabled, revision} = await readJson(req, 4096);
+    const result = db.transaction(() => {
+      const {user} = requireUser(db, req);
+      if (user.role !== 'admin') throw new HttpError(403, 'Доступ изменяет только администратор');
+      if (typeof id !== 'string' || typeof accountDisabled !== 'boolean') throw new HttpError(400, 'Некорректный статус доступа');
+      if (revision !== store.revision(db)) throw new HttpError(409, 'Данные изменились. Обновите страницу.');
+      const row = db.get('SELECT data FROM users WHERE id = ?', id);
+      if (!row) throw new HttpError(404, 'Сотрудник не найден');
+      const target = JSON.parse(row.data);
+      if (accountDisabled && target.role === 'admin' &&
+          !store.load(db).users.some(other => other.id !== id && other.role === 'admin' && !other.accountDisabled)) {
+        throw new HttpError(403, 'Нельзя заблокировать последнего доступного администратора');
+      }
+      if ((target.accountDisabled ?? false) === accountDisabled) return {revision};
+      target.accountDisabled = accountDisabled;
+      db.run('UPDATE users SET data = ? WHERE id = ?', JSON.stringify(target), id);
+      db.run('DELETE FROM sessions WHERE user_id = ?', id);
+      const event = {actor: user.id, id, type: accountDisabled ? 'account-disabled' : 'account-enabled', at: new Date().toISOString()};
+      db.run('INSERT INTO permission_audit (data) VALUES (?)', JSON.stringify(event));
+      return {revision: store.bump(db)};
+    });
+    return send(res, 200, result);
   }
 
   if (pathname === '/api/employees' && method === 'GET') {

@@ -59,8 +59,16 @@ function loginCounts(rows) {
   return counts;
 }
 
-function userFromRow(row, counts) {
+function readUserData(row) {
   const data = JSON.parse(row.data);
+  if (Object.hasOwn(data, 'accountDisabled') && typeof data.accountDisabled !== 'boolean') {
+    throw new HttpError(409, 'Некорректный статус доступа сотрудника');
+  }
+  return data;
+}
+
+function userFromRow(row, counts) {
+  const data = readUserData(row);
   const login = loginFromColumn(row, counts);
   if (login) data.login = login;
   delete data.password;
@@ -136,10 +144,29 @@ function save(db, state, options = {}) {
   // Итоги лидов и архив распределённых баз пересчитываются при каждом сохранении.
   try { require('./models.cjs').Leads.syncLeads(state); } catch (error) { if (!(error instanceof TypeError)) throw error; }
   const passwords = options.passwords || {};
-  const previous = new Map(db.all('SELECT id, login, password_hash FROM users').map(row => [row.id, row]));
+  const previous = new Map(db.all('SELECT id, login, password_hash, data FROM users').map(row => [row.id, {...row, user: readUserData(row)}]));
+  const users = state.users || [];
+  const nextById = new Map(users.map(user => [user.id, user]));
+  // Workspace saves and migration dumps are never authorities for account access.
+  for (const user of users) {
+    if (typeof user.id !== 'string') throw new HttpError(400, 'Некорректный идентификатор сотрудника');
+    user.accountDisabled = previous.get(user.id)?.user.accountDisabled === true;
+  }
+  const isActiveAdmin = user => user.role === 'admin' && !user.accountDisabled;
+  const revokeAll = new Set();
+  let hadActiveAdmin = false;
+  for (const [id, {user}] of previous) {
+    if (isActiveAdmin(user)) hadActiveAdmin = true;
+    const next = nextById.get(id);
+    if (!next && user.accountDisabled) throw new HttpError(409, 'Нельзя удалить заблокированную учётную запись при загрузке');
+    if (!next) revokeAll.add(id);
+  }
+  if (hadActiveAdmin && !users.some(isActiveAdmin)) {
+    throw new HttpError(403, 'Нельзя отключить последнего активного администратора');
+  }
   clearDomain(db);
   const used = new Set();
-  for (const user of state.users || []) {
+  for (const user of users) {
     const prior = previous.get(user.id);
     const column = canonicalLogin(prior?.login);
     let login = canonicalLogin(user.login) || column;
@@ -206,8 +233,8 @@ function save(db, state, options = {}) {
   putSetting(db, 'google_client_id', state.googleClientId || '');
   putSetting(db, 'crm_desk', JSON.stringify(state.desk || {}));
   if (state.pmRightsVersion) putSetting(db, 'pm_rights_version', state.pmRightsVersion);
-  for (const userId of options.dropSessionsFor || []) {
-    if (options.keepSession && userId === options.keepUserId) {
+  for (const userId of new Set([...(options.dropSessionsFor || []), ...revokeAll])) {
+    if (!revokeAll.has(userId) && options.keepSession && userId === options.keepUserId) {
       db.run('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', userId, options.keepSession);
     } else db.run('DELETE FROM sessions WHERE user_id = ?', userId);
   }
@@ -237,7 +264,8 @@ function readSession(db, token) {
   }
   const user = db.get('SELECT login, data FROM users WHERE id = ?', row.user_id);
   if (!user) return undefined;
-  const parsed = JSON.parse(user.data);
+  const parsed = readUserData(user);
+  if (parsed.accountDisabled) return undefined;
   const login = canonicalLogin(user.login);
   if (login) parsed.login = login;
   delete parsed.password;
@@ -254,7 +282,7 @@ function deleteSession(db, token) {
 function findUserByLogin(db, login) {
   const row = db.get('SELECT id, login, password_hash, data FROM users WHERE login = ?', String(login || '').trim().toLowerCase());
   if (!row) return undefined;
-  return {...row, user: JSON.parse(row.data)};
+  return {...row, user: readUserData(row)};
 }
 
 function putFile(db, file) {

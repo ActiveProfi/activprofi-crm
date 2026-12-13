@@ -35,6 +35,7 @@ function employeesRows() {
     login: user.login || extra.get(user.id)?.login || '',
     role: user.role || '',
     active: user.active !== false,
+    accountDisabled: user.accountDisabled === true,
     probation: user.probation === true,
     sipuniExtension: String(user.sipuniExtension || '').trim(),
     lastLogin: extra.get(user.id)?.lastLogin || '',
@@ -52,14 +53,16 @@ function employeesTable() {
     <td><button type="button" class="link emp-open" data-action="access-user" data-id="${esc(item.id)}">${esc(item.name || 'Без имени')}</button>${item.probation ? '<small> · новичок</small>' : ''}</td>
     <td>${esc(item.login || '—')}</td>
     <td>${esc(M.roles[item.role] || item.role || '—')}</td>
-    <td>${item.active ? '<span class="emp-status on">Активен</span>' : '<span class="emp-status off">Отключён</span>'}</td>
+    <td>${item.active ? 'Да' : 'Нет'}</td>
+    <td><span class="emp-status ${item.accountDisabled ? 'off' : 'on'}">${item.accountDisabled ? 'Вход запрещён' : 'Вход разрешён'}</span>
+      <button type="button" class="link" data-account-access="${esc(item.id)}">${item.accountDisabled ? 'Разблокировать' : 'Заблокировать'}</button></td>
     <td>${esc(employeesWhen(item.lastLogin))}</td>
     <td>${esc(item.sipuniExtension || '—')}</td>
   </tr>`).join('');
   return `${employeesData.error ? `<p class="form-error">${esc(employeesData.error)}</p>` : ''}
   <p class="muted emp-count">Показано ${rows.length} из ${total}</p>
-  <section class="panel table-wrap"><table class="compact-clients employees-table"><thead><tr><th>Имя</th><th>Логин</th><th>Основная роль</th><th>Статус</th><th>Последний вход</th><th>Внутренний номер Sipuni</th></tr></thead>
-  <tbody>${body || '<tr><td colspan="6">Никого не нашли. Измените поиск или фильтр.</td></tr>'}</tbody></table></section>`;
+  <section class="panel table-wrap"><table class="compact-clients employees-table"><thead><tr><th>Имя</th><th>Логин</th><th>Основная роль</th><th>Распределение лидов</th><th>Доступ в CRM</th><th>Последний вход</th><th>Внутренний номер Sipuni</th></tr></thead>
+  <tbody>${body || '<tr><td colspan="7">Никого не нашли. Измените поиск или фильтр.</td></tr>'}</tbody></table></section>`;
 }
 
 function renderEmployeesBody() {
@@ -84,7 +87,32 @@ document.addEventListener('input', event => {
 document.addEventListener('change', event => {
   if (event.target.id === 'employees-role') { employeesRole = event.target.value; renderEmployeesBody(); }
 });
+async function changeAccountAccess(button) {
+  const person = state.users.find(item => item.id === button.dataset.accountAccess);
+  if (!person || u().role !== 'admin') return;
+  const accountDisabled = !person.accountDisabled;
+  const message = accountDisabled ? 'Заблокировать вход и завершить все сеансы' : 'Разрешить новый вход';
+  if (!confirm(message + ' для ' + person.name + ' (' + person.login + ')? Распределение лидов не изменится.')) return;
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/employees/access', {
+      method: 'POST', headers: {'Content-Type': 'application/json', 'X-Requested-With': 'ActivProfi'},
+      body: JSON.stringify({id: person.id, accountDisabled, revision: state.revision}),
+    });
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || 'Не удалось изменить доступ');
+    if (person.id === userId || !button.isConnected) return location.reload();
+    const workspace = await fetch('/api/workspace', {headers: {'X-Requested-With': 'ActivProfi'}});
+    if (!workspace.ok) return location.reload();
+    adoptWorkspace(await workspace.json());
+    renderEmployeesBody();
+  } catch (error) {
+    toast(error.message + ' Проверьте статус после обновления страницы.');
+  } finally { button.disabled = false; }
+}
 document.addEventListener('click', event => {
+  const access = event.target.closest('[data-account-access]');
+  if (access) return changeAccountAccess(access);
   const refresh = event.target.closest("[data-emp-refresh]");
   if (refresh) { employeesData.loaded = false; loadEmployees(); return; }
   const row = event.target.closest('tr.emp-row');
@@ -92,7 +120,7 @@ document.addEventListener('click', event => {
 });
 document.addEventListener('keydown', event => {
   const row = event.target.closest && event.target.closest('tr.emp-row');
-  if (row && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); try { permissionCard(row.dataset.empId); } catch (error) { toast(error.message); } }
+  if (row && event.target === row && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); try { permissionCard(row.dataset.empId); } catch (error) { toast(error.message); } }
 });
 
 // После закрытия карточки сотрудника или формы «Новый сотрудник» обновляем список (логин, статус, новый сотрудник).

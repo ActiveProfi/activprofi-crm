@@ -66,6 +66,167 @@ async function login(port, loginName, password) {
   return cookieOf(response);
 }
 
+test('deactivation atomically revokes only the employee sessions and reactivation requires login', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {port, db} = app;
+  const admin = await login(port, 'admin', 'admin-pass-1');
+  const employee = await login(port, 'elena', 'demo-pass-1');
+  const secondSession = await login(port, 'elena', 'demo-pass-1');
+  const headers = {'X-Requested-With': 'ActivProfi'};
+  const me = cookie => request(port, 'GET', '/api/auth/me', {cookie});
+  const employeeId = (await me(employee)).json.user.id;
+  const setActive = async active => {
+    const workspace = await request(port, 'GET', '/api/workspace', {cookie: admin});
+    const {revision, state} = workspace.json;
+    state.users.find(user => user.id === employeeId).active = active;
+    return request(port, 'PUT', '/api/workspace', {cookie: admin, headers, body: {revision, state}});
+  };
+  const employeeSessions = () => db.get('SELECT COUNT(*) AS count FROM sessions WHERE user_id = ?', employeeId).count;
+  const access = (accountDisabled, cookie = admin, revision = store.revision(db)) =>
+    request(port, 'POST', '/api/employees/access', {cookie, headers, body: {id: employeeId, accountDisabled, revision}});
+  const person = () => store.findUserByLogin(db, 'elena').user;
+  assert.equal((await access(true, employee)).status, 403);
+  assert.equal((await access('false')).status, 400);
+  assert.equal((await access(true, admin, -1)).status, 409);
+  for (const active of [false, true, false]) {
+    assert.equal((await setActive(active)).status, 200);
+    assert.equal((await me(employee)).status, 200);
+    assert.equal(employeeSessions(), 2);
+  }
+  const extra = await login(port, 'elena', 'demo-pass-1');
+  assert.equal((await request(port, 'GET', '/api/workspace', {cookie: extra})).status, 200);
+  const before = store.revision(db);
+  db.exec("CREATE TEMP TRIGGER fail_session_revoke BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
+  assert.ok((await access(true)).status >= 400);
+  assert.equal(person().accountDisabled, false);
+  assert.equal(store.revision(db), before);
+  assert.equal((await me(employee)).status, 200);
+  assert.equal(employeeSessions(), 3);
+  db.exec('DROP TRIGGER fail_session_revoke');
+
+  assert.equal((await access(true)).status, 200);
+  assert.equal((await access(true)).status, 200);
+  assert.equal(person().active, false);
+  assert.equal(store.load(db).permissionAudit.filter(e => e.type === 'account-disabled' && e.id === employeeId).length, 1);
+  assert.equal((await setActive(true)).status, 200);
+  assert.equal(person().accountDisabled, true);
+  assert.equal(employeeSessions(), 0);
+  assert.equal((await me(employee)).status, 401);
+  assert.equal((await me(secondSession)).status, 401);
+  assert.equal((await me(admin)).status, 200);
+  const denied = await request(port, 'POST', '/api/auth/login', {headers, body: {login: 'elena', password: 'demo-pass-1'}});
+  assert.equal(denied.status, 401);
+  assert.equal(denied.headers['set-cookie'], undefined);
+  assert.equal(employeeSessions(), 0);
+
+  assert.equal((await access(false)).status, 200);
+  assert.equal((await me(employee)).status, 401);
+  const fresh = await login(port, 'elena', 'demo-pass-1');
+  assert.equal((await me(fresh)).status, 200);
+
+  // Neither SQL activity nor a legacy JSON record without the flag denies login.
+  db.run('UPDATE users SET active = 0 WHERE id = ?', employeeId);
+  assert.equal((await me(fresh)).status, 200);
+  db.run('UPDATE users SET data = ? WHERE id = ?', JSON.stringify({...person(), accountDisabled: true}), employeeId);
+  assert.equal((await me(fresh)).status, 401);
+  assert.equal(employeeSessions(), 1);
+  assert.equal((await access(false)).status, 200);
+  assert.equal(employeeSessions(), 0);
+  assert.equal((await me(fresh)).status, 401);
+});
+
+test('account block survives edits, password reset, old imports and restart', async t => {
+  const {app, dir} = await listen();
+  let running = app;
+  t.after(async () => {
+    await running.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {port} = app;
+  const cookie = await login(port, 'admin', 'admin-pass-1');
+  const headers = {'X-Requested-With': 'ActivProfi'};
+  const workspace = async () => (await request(port, 'GET', '/api/workspace', {cookie})).json;
+  const post = (url, body) => request(port, 'POST', url, {cookie, headers, body});
+  const original = await workspace();
+  const target = state => state.users.find(item => item.login === 'elena');
+  const {id} = target(original.state);
+  const access = '/api/employees/access';
+  assert.equal((await post(access, {id, accountDisabled: true, revision: original.revision})).status, 200);
+  assert.equal((await post(access, {id, accountDisabled: false, revision: original.revision})).status, 409);
+  const {state, revision} = await workspace();
+  assert.equal(target(state).accountDisabled, true);
+  Object.assign(target(state), {accountDisabled: false, name: 'Test A01', password: 'changed-test-pass'});
+  assert.equal((await request(port, 'PUT', '/api/workspace', {cookie, headers, body: {state, revision}})).status, 200);
+  const saved = target((await workspace()).state);
+  assert.equal(saved.name, 'Test A01');
+  assert.equal(saved.accountDisabled, true);
+  assert.equal(saved.mustChangePassword, true);
+  delete target(original.state).accountDisabled;
+  const migration = '/api/migration/import';
+  assert.equal((await post(migration, original)).status, 200);
+  assert.equal(target((await workspace()).state).accountDisabled, true);
+  target(original.state).accountDisabled = false;
+  assert.equal((await post(migration, original)).status, 200);
+  assert.equal(target((await workspace()).state).accountDisabled, true);
+  original.state.users.push({...target(original.state), id: 'replacement'});
+  assert.equal((await post(migration, original)).status, 409);
+  original.state.users.pop();
+  target(original.state).id = 'replacement';
+  const conflict = await post(migration, original);
+  assert.equal(conflict.status, 409, conflict.json.error);
+  const databasePath = path.join(dir, 'crm.sqlite');
+  await app.close();
+  running = await start({host: '127.0.0.1', port: 0, databasePath, seedDemo: false, sessionDays: 2});
+  assert.equal((await request(running.port, 'POST', '/api/auth/login', {
+    headers, body: {login: 'elena', password: 'changed-test-pass'},
+  })).status, 401);
+  assert.equal(store.findUserByLogin(running.db, 'elena').user.accountDisabled, true);
+});
+
+test('the last active administrator cannot be disabled through workspace or migration', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {port} = app;
+  const admin = await login(port, 'admin', 'admin-pass-1');
+  const headers = {'X-Requested-With': 'ActivProfi'};
+  const me = cookie => request(port, 'GET', '/api/auth/me', {cookie});
+  const disableAdmin = async (method, endpoint) => {
+    const workspace = await request(port, 'GET', '/api/workspace', {cookie: admin});
+    const {state, revision} = workspace.json;
+    state.users.find(user => user.login === 'admin').active = false;
+    return request(port, method, endpoint, {cookie: admin, headers, body: {state, revision}});
+  };
+  const block = id => request(port, 'POST', '/api/employees/access', {
+    cookie: admin, headers, body: {id, accountDisabled: true, revision: store.revision(app.db)},
+  });
+  assert.equal((await disableAdmin('PUT', '/api/workspace')).status, 200);
+  assert.equal((await disableAdmin('POST', '/api/migration/import')).status, 200);
+  assert.equal((await block('admin')).status, 403);
+  assert.equal((await me(admin)).status, 200);
+
+  const created = await request(port, 'POST', '/api/users', {
+    cookie: admin, headers, body: {name: 'Резервный администратор', login: 'backup-admin', password: 'demo-backup-pass', role: 'admin'},
+  });
+  assert.equal(created.status, 201);
+  const backup = await login(port, 'backup-admin', 'demo-backup-pass');
+  assert.equal((await block('admin')).status, 200);
+  assert.equal((await me(admin)).status, 401);
+  assert.equal((await me(backup)).status, 200);
+  const {state, revision} = (await request(port, 'GET', '/api/workspace', {cookie: backup})).json;
+  state.users.find(item => item.login === 'backup-admin').role = 'sales';
+  state.users.find(item => item.id === 'admin').accountDisabled = false;
+  for (const [method, url] of [['PUT', '/api/workspace'], ['POST', '/api/migration/import']]) {
+    assert.equal((await request(port, method, url, {cookie: backup, headers, body: {state, revision}})).status, 403);
+  }
+});
+
 test('login, workspace scope and logout', async () => {
   const {app, dir} = await listen();
   try {

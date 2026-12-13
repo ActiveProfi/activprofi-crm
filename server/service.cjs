@@ -271,7 +271,19 @@ function importDump(db, user, body) {
   const state = normalizeDump(body);
   let temporaryPasswords = [];
   const payload = db.transaction(() => {
-    const hashes = new Map(db.all('SELECT id, password_hash, login FROM users').map(row => [row.id, row]));
+    const hashes = new Map(db.all('SELECT id, password_hash, login, data FROM users').map(row => [row.id, row]));
+    const blocked = new Map();
+    for (const row of hashes.values()) {
+      if (JSON.parse(row.data).accountDisabled) blocked.set(store.canonicalLogin(row.login), row.id);
+    }
+    const incomingIds = new Set(state.users.map(item => item.id));
+    for (const id of blocked.values()) {
+      if (!incomingIds.has(id)) throw new HttpError(409, 'В выгрузке отсутствует заблокированный сотрудник');
+    }
+    for (const item of state.users) {
+      const owner = blocked.get(store.canonicalLogin(item.login));
+      if (owner !== undefined && owner !== item.id) throw new HttpError(409, 'Логин принадлежит заблокированной учётной записи');
+    }
     const used = new Set();
     const passwords = {};
     temporaryPasswords = [];
