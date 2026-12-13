@@ -134,6 +134,8 @@ test('won deal carries deadline, amount, mail and team; unknown calls stay with 
     const ninaMade = await request(app.port, 'POST', '/api/users', {cookie: admin, body: {name: 'Нина', login: 'nina', password: 'nina-pass-1', role: 'sales'}});
     assert.equal(ninaMade.json.state.users.find(item => item.login === 'nina').probation, true);
     const nina = await login(app.port, 'nina', 'nina-pass-1');
+    const changed = await request(app.port, 'POST', '/api/auth/password', {cookie: nina, body: {currentPassword: 'nina-pass-1', password: 'nina-own-pass-1'}});
+    assert.equal(changed.status, 200);
     const hidden = await request(app.port, 'GET', '/api/sipuni', {cookie: nina});
     assert.equal(hidden.json.unknown.length, 0);
     const duty = await request(app.port, 'GET', '/api/sipuni', {cookie: elena});

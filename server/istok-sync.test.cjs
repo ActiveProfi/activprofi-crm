@@ -112,6 +112,8 @@ test('Istok updates an existing card, keeps the stage, and exports a selection b
     assert.equal(quiet.status, 201);
     assert.equal(foreign.status, 201);
     const ninaCookie = await login(app.port, 'nina', 'nina-pass-1');
+    const changed = await request(app.port, 'POST', '/api/auth/password', {cookie: ninaCookie, body: {currentPassword: 'nina-pass-1', password: 'nina-own-pass-1'}});
+    assert.equal(changed.status, 200);
     const blockedMail = await request(app.port, 'POST', '/api/mailing-selections', {cookie: ninaCookie, body: {name: 'Рассылка Нины', source: 'Исток', ownerId: 'sales'}});
     assert.equal(blockedMail.status, 403);
     const lifted = await request(app.port, 'GET', '/api/workspace', {cookie: admin});

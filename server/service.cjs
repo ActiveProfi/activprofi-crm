@@ -294,6 +294,9 @@ function importDump(db, user, body) {
       const prior = hashes.get(item.id);
       if (prior) {
         item.login = prior.login;
+        const {mustChangePassword} = JSON.parse(prior.data);
+        if (mustChangePassword === undefined) delete item.mustChangePassword;
+        else item.mustChangePassword = mustChangePassword;
         used.add(prior.login);
       } else {
         item.login = fallbackLogin(item.login || item.id, used);

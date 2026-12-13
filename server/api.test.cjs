@@ -139,6 +139,62 @@ test('deactivation atomically revokes only the employee sessions and reactivatio
   assert.equal((await me(fresh)).status, 401);
 });
 
+test('temporary password limits the session until a verified password change', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {port} = app;
+  const admin = await login(port, 'admin', 'admin-pass-1');
+  const headers = {'X-Requested-With': 'ActivProfi'};
+  const old = (await request(port, 'GET', '/api/workspace', {cookie: admin})).json;
+  const id = old.state.users.find(user => user.login === 'elena').id;
+  const employee = state => state.users.find(user => user.id === id);
+  const save = body => request(port, 'PUT', '/api/workspace', {cookie: admin, headers, body});
+  const load = async () => (await request(port, 'GET', '/api/workspace', {cookie: admin})).json;
+  const reset = await load();
+  Object.assign(employee(reset.state), {password: 'temporary-test-pass', mustChangePassword: false});
+  assert.equal((await save(reset)).status, 200);
+  const edit = await load();
+  Object.assign(employee(edit.state), {name: 'A05 сотрудник', mustChangePassword: false});
+  assert.equal((await save(edit)).status, 200);
+  const restore = () => request(port, 'POST', '/api/migration/import', {cookie: admin, headers, body: old});
+  delete employee(old.state).mustChangePassword;
+  assert.equal((await restore()).status, 200);
+  employee(old.state).mustChangePassword = false;
+  assert.equal((await restore()).status, 200);
+
+  const cookie = await login(port, 'elena', 'temporary-test-pass');
+  const second = await login(port, 'elena', 'temporary-test-pass');
+  const logout = await login(port, 'elena', 'temporary-test-pass');
+  const me = token => request(port, 'GET', '/api/auth/me', {cookie: token});
+  assert.equal((await me(cookie)).json.user.mustChangePassword, true);
+  assert.equal((await request(port, 'POST', '/api/auth/logout', {cookie: logout, headers})).status, 200);
+  assert.equal((await me(logout)).status, 401);
+  for (const [method, route, body] of [
+    ['GET', '/api/workspace'],
+    ['POST', '/api/records', {}],
+    ['POST', '/api/integration-keys', {}],
+  ]) {
+    assert.equal((await request(port, method, route, {cookie, headers, body})).status, 403, route);
+  }
+  const change = currentPassword => request(port, 'POST', '/api/auth/password', {
+    cookie, headers, body: {currentPassword, password: 'permanent-test-pass'},
+  });
+  assert.equal((await change('wrong-password')).status, 400);
+  assert.equal((await me(second)).json.user.mustChangePassword, true);
+  assert.equal((await change('temporary-test-pass')).status, 200);
+  assert.equal((await me(second)).status, 401);
+  assert.equal((await request(port, 'GET', '/api/workspace', {cookie})).status, 200);
+  employee(old.state).mustChangePassword = true;
+  assert.equal((await restore()).status, 200);
+  assert.equal((await me(cookie)).json.user.mustChangePassword, false);
+  assert.equal((await request(port, 'POST', '/api/auth/login', {
+    headers, body: {login: 'elena', password: 'temporary-test-pass'},
+  })).status, 401);
+});
+
 test('account block survives edits, password reset, old imports and restart', async t => {
   const {app, dir} = await listen();
   let running = app;
@@ -216,6 +272,10 @@ test('the last active administrator cannot be disabled through workspace or migr
   });
   assert.equal(created.status, 201);
   const backup = await login(port, 'backup-admin', 'demo-backup-pass');
+  assert.equal((await request(port, 'GET', '/api/workspace', {cookie: backup})).status, 403);
+  assert.equal((await request(port, 'POST', '/api/auth/password', {
+    cookie: backup, headers, body: {currentPassword: 'demo-backup-pass', password: 'changed-backup-pass'},
+  })).status, 200);
   assert.equal((await block('admin')).status, 200);
   assert.equal((await me(admin)).status, 401);
   assert.equal((await me(backup)).status, 200);

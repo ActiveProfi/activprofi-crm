@@ -156,9 +156,12 @@ function auth(db, req) {
   return session;
 }
 
-function requireUser(db, req) {
+function requireUser(db, req, {allowTemporaryPassword = false} = {}) {
   const session = auth(db, req);
   if (!session) throw new HttpError(401, 'Нужно войти');
+  if (!allowTemporaryPassword && session.user.mustChangePassword === true) {
+    throw new HttpError(403, 'Сначала смените временный пароль');
+  }
   return session;
 }
 
@@ -274,13 +277,14 @@ async function route(req, res, db, cfg) {
   }
 
   if (pathname === '/api/auth/password' && method === 'POST') {
-    const session = requireUser(db, req);
+    requireUser(db, req, {allowTemporaryPassword: true});
     const body = await readJson(req, 32 * 1024);
     const next = String(body.password || '');
     const current = String(body.currentPassword || '');
     if (next.length < 8) throw new HttpError(400, 'Новый пароль — не короче 8 символов');
     if (next === current) throw new HttpError(400, 'Новый пароль должен отличаться от текущего');
     const saved = db.transaction(() => {
+      const session = requireUser(db, req, {allowTemporaryPassword: true});
       const state = store.load(db);
       const actor = state.users.find(item => item.id === session.user.id);
       if (!actor) throw new HttpError(401, 'Нужно войти');
@@ -295,7 +299,7 @@ async function route(req, res, db, cfg) {
   }
 
   if (pathname === '/api/auth/me' && method === 'GET') {
-    const session = requireUser(db, req);
+    const session = requireUser(db, req, {allowTemporaryPassword: true});
     return send(res, 200, {user: store.publicUser(session.user)});
   }
 
