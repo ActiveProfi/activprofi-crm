@@ -139,6 +139,141 @@ test('deactivation atomically revokes only the employee sessions and reactivatio
   assert.equal((await me(fresh)).status, 401);
 });
 
+function runAdminCli(dir, login, password) {
+  const {spawnSync} = require('node:child_process');
+  const result = spawnSync(process.execPath, [path.join(__dirname, 'create-admin.cjs')], {
+    cwd: dir,
+    env: {DATABASE_PATH: path.join(dir, 'crm.sqlite'), ADMIN_LOGIN: login, ADMIN_PASSWORD: password},
+    encoding: 'utf8',
+  });
+  if (result.error) throw result.error;
+  assert.equal((result.stdout + result.stderr).includes(password), false);
+  assert.equal(result.status, 0);
+}
+
+test('TC-03: CLI reset between password comparison and session creation rejects stale login', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {db, port} = app;
+  const admin = await login(port, 'admin', 'admin-pass-1');
+  const crypto = require('node:crypto');
+  const compare = crypto.timingSafeEqual;
+  // Finish the real comparison, then commit the reset in another process before HTTP resumes.
+  const comparison = t.mock.method(crypto, 'timingSafeEqual', (actual, expected) => {
+    const matches = compare(actual, expected);
+    assert.ok(matches);
+    runAdminCli(dir, 'elena', 'recovered-pass-3');
+    return matches;
+  }, {times: 1});
+  const response = await request(port, 'POST', '/api/auth/login', {
+    headers: {'X-Requested-With': 'ActivProfi'}, body: {login: 'elena', password: 'demo-pass-1'},
+  });
+  assert.equal(comparison.mock.callCount(), 1);
+  assert.equal(response.status, 401);
+  assert.equal(response.headers['set-cookie'], undefined);
+  const target = store.findUserByLogin(db, 'elena');
+  assert.equal(target.user.role, 'admin');
+  assert.equal(db.get('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?', target.id).n, 0);
+  assert.equal((await request(port, 'GET', '/api/auth/me', {cookie: admin})).status, 200);
+  await login(port, 'elena', 'recovered-pass-3');
+});
+
+test('TC-03: CLI reset after login commit revokes the token before HTTP responds', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {db, port} = app;
+  const transaction = db.transaction.bind(db);
+  const commit = t.mock.method(db, 'transaction', fn => {
+    const result = transaction(fn);
+    assert.equal(db.get('SELECT COUNT(*) AS n FROM sessions').n, 1);
+    runAdminCli(dir, 'admin', 'recovered-pass-4');
+    return result;
+  }, {times: 1});
+  const cookie = await login(port, 'admin', 'admin-pass-1');
+  assert.equal(commit.mock.callCount(), 1);
+  assert.equal((await request(port, 'GET', '/api/auth/me', {cookie})).status, 401);
+  await login(port, 'admin', 'recovered-pass-4');
+});
+
+test('TC-03: first administrator and recovery by admin ID through CLI', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-cli-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  runAdminCli(dir, 'first-admin', 'initial-pass-1');
+  const app = await start({
+    host: '127.0.0.1', port: 0, databasePath: path.join(dir, 'crm.sqlite'), sessionDays: 2,
+    telegramPoll: false, imapPoll: false, sipuniSync: false,
+  });
+  try {
+    const cookie = await login(app.port, 'first-admin', 'initial-pass-1');
+    const workspace = cookie => request(app.port, 'GET', '/api/workspace', {cookie});
+    assert.equal((await workspace(cookie)).status, 200);
+    runAdminCli(dir, 'recovered-admin', 'recovered-pass-1');
+    assert.equal((await workspace(cookie)).status, 401);
+    const fresh = await login(app.port, 'recovered-admin', 'recovered-pass-1');
+    assert.equal((await workspace(fresh)).status, 200);
+    assert.equal(store.userCount(app.db), 1);
+  } finally {
+    await app.close();
+  }
+});
+
+test('TC-03: CLI revokes only the promoted user sessions and preserves access flags', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {port, db} = app;
+  const headers = {'X-Requested-With': 'ActivProfi'};
+  const admin = await login(port, 'admin', 'admin-pass-1');
+  const me = cookie => request(port, 'GET', '/api/auth/me', {cookie});
+  const post = (url, body) => request(port, 'POST', url, {cookie: admin, headers, body});
+  const created = await post('/api/users', {login: 'cli-user', name: 'CLI', password: 'initial-pass-2', role: 'sales'});
+  assert.equal(created.status, 201);
+  const first = await login(port, 'cli-user', 'initial-pass-2');
+  const second = await login(port, 'cli-user', 'initial-pass-2');
+  runAdminCli(dir, 'cli-user', 'recovered-pass-2');
+  assert.equal((await me(first)).status, 401);
+  assert.equal((await me(second)).status, 401);
+  assert.equal((await me(admin)).status, 200);
+  const signIn = password => request(port, 'POST', '/api/auth/login', {headers, body: {login: 'cli-user', password}});
+  assert.equal((await signIn('initial-pass-2')).status, 401);
+  const fresh = await login(port, 'cli-user', 'recovered-pass-2');
+  const {user} = (await me(fresh)).json;
+  assert.equal(user.role, 'admin');
+  assert.equal(user.mustChangePassword, true);
+  assert.equal((await request(port, 'GET', '/api/workspace', {cookie: fresh})).status, 403);
+  assert.equal((await post('/api/employees/access', {id: user.id, accountDisabled: true, revision: store.revision(db)})).status, 200);
+  runAdminCli(dir, 'cli-user', 'blocked-pass-2');
+  assert.equal((await signIn('blocked-pass-2')).status, 401);
+  assert.equal(store.findUserByLogin(db, 'cli-user').user.accountDisabled, true);
+});
+
+test('TC-03: failed revocation rolls back credentials, role and revision', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {db, port} = app;
+  const cookie = await login(port, 'elena', 'demo-pass-1');
+  const before = store.findUserByLogin(db, 'elena');
+  const revision = store.revision(db);
+  db.exec("CREATE TEMP TRIGGER fail_cli_revoke BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
+  assert.throws(() => createAdmin(db, {adminLogin: 'elena', adminPassword: 'rollback-pass-1'}), /test rollback/);
+  const after = store.findUserByLogin(db, 'elena');
+  assert.ok(after.password_hash === before.password_hash);
+  assert.equal(after.user.role, before.user.role);
+  assert.equal(store.revision(db), revision);
+  assert.equal((await request(port, 'GET', '/api/auth/me', {cookie})).status, 200);
+});
+
 test('temporary password limits the session until a verified password change', async t => {
   const {app, dir} = await listen();
   t.after(async () => {

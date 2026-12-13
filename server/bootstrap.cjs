@@ -89,6 +89,7 @@ function createAdmin(db, cfg) {
     const state = store.userCount(db) ? store.load(db) : emptyState();
     ensureMinimal(state);
     let user = state.users.find(item => String(item.login || '').toLowerCase() === login) || state.users.find(item => item.id === 'admin');
+    const dropSessionsFor = user ? [user.id] : [];
     if (!user) {
       user = {id: 'admin', name: cfg.adminName || 'Администратор', role: 'admin', active: true, login};
       state.users.push(user);
@@ -98,7 +99,7 @@ function createAdmin(db, cfg) {
     user.active = true;
     if (cfg.adminName) user.name = cfg.adminName;
     const passwords = {[user.id]: hash};
-    store.save(db, state, {passwords});
+    store.save(db, state, {passwords, dropSessionsFor});
     if (!store.revision(db)) store.setRevision(db, 1);
     else store.bump(db);
   });

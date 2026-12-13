@@ -260,15 +260,23 @@ async function route(req, res, db, cfg) {
     const found = store.findUserByLogin(db, login);
     const hash = found?.password_hash || (dummyHash ||= hashPassword('not-a-real-password'));
     const ok = verifyPassword(body.password || '', hash) && found && !found.user.accountDisabled;
-    if (!ok) {
+    // A separate CLI process can reset credentials while scrypt is running.
+    const session = ok && db.transaction(() => {
+      const current = store.findUserByLogin(db, login);
+      if (!current || current.id !== found.id || current.password_hash !== hash || current.user.accountDisabled) {
+        return null;
+      }
+      db.run('DELETE FROM sessions WHERE expires_at <= ?', new Date().toISOString());
+      const token = store.createSession(db, current.id, cfg.sessionDays);
+      return {token, user: store.publicUser(current.user)};
+    });
+    if (!session) {
       loginGuard.fail(ip, login);
       throw new HttpError(401, 'Неверный логин или пароль');
     }
     loginGuard.success(login);
     try { employees.markLogin(db, found.id); } catch { /* список сотрудников не должен мешать входу */ }
-    db.run('DELETE FROM sessions WHERE expires_at <= ?', new Date().toISOString());
-    const token = store.createSession(db, found.id, cfg.sessionDays);
-    return send(res, 200, {user: store.publicUser(found.user)}, {'Set-Cookie': cookie(token, cfg, false, cookieIsSecure(req, cfg))});
+    return send(res, 200, {user: session.user}, {'Set-Cookie': cookie(session.token, cfg, false, cookieIsSecure(req, cfg))});
   }
 
   if (pathname === '/api/auth/logout' && method === 'POST') {
