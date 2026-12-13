@@ -1,4 +1,5 @@
 const crypto = require('node:crypto');
+const displayFields = require('./display-fields.cjs');
 const fs = require('node:fs');
 const {M, Leads} = require('./models.cjs');
 const store = require('./store.cjs');
@@ -464,7 +465,7 @@ function ownClient(state, actor, clientId) {
 
 function rememberProposal(client, document, file, extra = {}) {
   client.proposals = Array.isArray(client.proposals) ? client.proposals : [];
-  const version = client.proposals.reduce((max, item) => Math.max(max, Number(item.version) || 0), 0) + 1;
+  const version = nextVersion(client);
   const proposal = {
     id: 'kp-' + crypto.randomBytes(4).toString('hex'),
     version,
@@ -487,7 +488,7 @@ function rememberProposal(client, document, file, extra = {}) {
 }
 
 function nextVersion(client) {
-  return (client.proposals || []).reduce((max, item) => Math.max(max, Number(item.version) || 0), 0) + 1;
+  return displayFields.nextVersion(client.proposals);
 }
 
 // Страница КП (интерактивный HTML в стиле эталонных КП студии) по форме и содержанию от агента.

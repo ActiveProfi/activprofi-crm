@@ -69,8 +69,8 @@ function kpVariantTotal(variant) {
 
 function kpSection(client) {
   if (!client || !M.canClient(state, u(), client)) return '';
-  const versions = client.proposals || [];
-  const rows = versions.map(item => `<p><b>v${item.version}</b> · ${esc((item.createdAt || '').slice(0, 10))} · ${esc(item.choice || '')} <a href="/api/kp/files/${esc(item.fileId)}" target="_blank" rel="noopener">PDF</a>${item.htmlFileId ? ` · <a href="/api/kp/files/${esc(item.htmlFileId)}" target="_blank" rel="noopener">Страница КП</a>` : ''}</p>`).join('');
+  const versions = DisplayFields.rows(client.proposals);
+  const rows = versions.map(item => `<p><b>v${esc(DisplayFields.version(item.version) ?? '—')}</b> · ${esc(String(item.createdAt || '').slice(0, 10))} · ${esc(item.choice || '')} <a href="/api/kp/files/${esc(item.fileId)}" target="_blank" rel="noopener">PDF</a>${item.htmlFileId ? ` · <a href="/api/kp/files/${esc(item.htmlFileId)}" target="_blank" rel="noopener">Страница КП</a>` : ''}</p>`).join('');
   const link = String(client.kpLink || '').trim();
   const linkHtml = link ? `<p>Интерактивное КП: ${/^https?:\/\//i.test(link) ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(link)}</a>` : esc(link)}</p>` : '<p>Ссылка на интерактивное КП не указана. Её можно добавить при сборке.</p>';
   return `<section class="kp-card"><h3>КП</h3>${rows || '<p>Версий пока нет. Соберите первую.</p>'}${linkHtml}<div class="actions">${action('Собрать КП', 'kp-build', client.id, true)}${versions.length ? action('Отправить КП', 'kp-send', client.id) : ''}</div></section>`;
@@ -491,11 +491,11 @@ function kpApplyAgent(root, result) {
 function kpSend(id) {
   const client = state.clients.find(item => item.id === id);
   if (!client || !M.canClient(state, u(), client)) throw Error('Это не ваша сделка');
-  const proposal = (client.proposals || []).at(-1);
+  const proposal = DisplayFields.rows(client.proposals).at(-1);
   if (!proposal) throw Error('Сначала сохраните версию КП');
   if (!client.email) throw Error('У клиента нет почты');
   const off = typeof mailStatus !== 'undefined' && mailStatus.loaded && !mailStatus.configured;
-  modal('Отправить КП', `<p class="mail-confirm"><strong>Кому:</strong> ${esc(client.email)}, <strong>канал:</strong> почта. Вложение: ${esc(proposal.fileName || 'PDF')}, версия v${proposal.version}.</p>` + (off ? '<p class="hint">Почта не подключена — обратитесь к администратору.</p>' : '') + field('Тема', 'subject', 'Коммерческое предложение', 'text', true) + area('Текст', 'text', 'Здравствуйте!\n\nНаправляем коммерческое предложение.'), off ? '' : 'Отправить', async fd => {
+  modal('Отправить КП', `<p class="mail-confirm"><strong>Кому:</strong> ${esc(client.email)}, <strong>канал:</strong> почта. Вложение: ${esc(proposal.fileName || 'PDF')}, версия v${esc(DisplayFields.version(proposal.version) ?? '—')}.</p>` + (off ? '<p class="hint">Почта не подключена — обратитесь к администратору.</p>' : '') + field('Тема', 'subject', 'Коммерческое предложение', 'text', true) + area('Текст', 'text', 'Здравствуйте!\n\nНаправляем коммерческое предложение.'), off ? '' : 'Отправить', async fd => {
     if (!window.confirm('Кому: ' + client.email + ', канал: почта?')) return false;
     const data = await kpApi('/api/kp/send', {clientId: client.id, proposalId: proposal.id, to: client.email, confirmTo: client.email, subject: fd.get('subject'), text: fd.get('text')});
     toast('КП отправлено. Сделка на этапе «' + (data.stage || 'Отправлено КП') + '».');
@@ -525,7 +525,7 @@ async function kpTemplateForm() {
 function kpCatalogueStats() {
   const counts = new Map();
   for (const client of (typeof state !== 'undefined' && state.clients) || []) {
-    for (const proposal of client.proposals || []) {
+    for (const proposal of DisplayFields.rows(client.proposals)) {
       const seen = new Set();
       for (const variant of proposal.variants || []) {
         for (const line of variant.lines || []) {

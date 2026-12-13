@@ -27,8 +27,8 @@ function payTotals(client) {
 
 function pitchSection(client) {
   if (!client || !M.canClient(state, u(), client)) return '';
-  const decks = client.decks || [];
-  const rows = decks.map(item => `<p><b>v${item.version}</b> · ${esc(item.title)} · ${esc((item.createdAt || '').slice(0, 10))} <a href="/api/pitch/files/${esc(item.fileId)}" target="_blank" rel="noopener">PDF</a></p>`).join('');
+  const decks = DisplayFields.rows(client.decks);
+  const rows = decks.map(item => `<p><b>v${esc(DisplayFields.version(item.version) ?? '—')}</b> · ${esc(item.title)} · ${esc(String(item.createdAt || '').slice(0, 10))} <a href="/api/pitch/files/${esc(item.fileId)}" target="_blank" rel="noopener">PDF</a></p>`).join('');
   return `<section class="kp-card"><h3>Презентация</h3>${rows || '<p>Презентаций пока нет.</p>'}<div class="actions">${action('Собрать презентацию', 'pitch-build', client.id, true)}${decks.length ? action('Отправить презентацию', 'pitch-send', client.id) : ''}</div></section>`;
 }
 
@@ -57,7 +57,7 @@ function pitchSlideHtml(slide = {title: '', body: ''}) {
 function pitchBuild(id) {
   const client = state.clients.find(item => item.id === id);
   if (!client || !M.canClient(state, u(), client)) throw Error('Это не ваша сделка');
-  const proposal = (client.proposals || []).at(-1);
+  const proposal = DisplayFields.rows(client.proposals).at(-1);
   const slides = [
     {title: 'Задача', body: client.clientTask || client.description || 'Описать задачу клиента'},
     {title: 'Решение', body: proposal?.solution || 'Показать, что сделает студия'},
@@ -84,10 +84,10 @@ function pitchBuild(id) {
 function pitchSend(id) {
   const client = state.clients.find(item => item.id === id);
   if (!client || !M.canClient(state, u(), client)) throw Error('Это не ваша сделка');
-  const deck = (client.decks || []).at(-1);
+  const deck = DisplayFields.rows(client.decks).at(-1);
   if (!deck) throw Error('Сначала сохраните презентацию');
   if (!client.email) throw Error('У клиента нет почты');
-  modal('Отправить презентацию', `<p class="mail-confirm"><strong>Кому:</strong> ${esc(client.email)}, <strong>канал:</strong> почта. Вложение: ${esc(deck.fileName)}, версия v${deck.version}.</p>${field('Тема', 'subject', 'Презентация', 'text', true)}${area('Текст', 'text', 'Здравствуйте!\n\nНаправляем презентацию.')}`, 'Отправить', async fd => {
+  modal('Отправить презентацию', `<p class="mail-confirm"><strong>Кому:</strong> ${esc(client.email)}, <strong>канал:</strong> почта. Вложение: ${esc(deck.fileName)}, версия v${esc(DisplayFields.version(deck.version) ?? '—')}.</p>${field('Тема', 'subject', 'Презентация', 'text', true)}${area('Текст', 'text', 'Здравствуйте!\n\nНаправляем презентацию.')}`, 'Отправить', async fd => {
     if (!window.confirm('Кому: ' + client.email + ', канал: почта?')) return false;
     await pitchApi('/api/pitch/send', {clientId: client.id, deckId: deck.id, to: client.email, confirmTo: client.email, subject: fd.get('subject'), text: fd.get('text')});
     toast('Презентация отправлена');

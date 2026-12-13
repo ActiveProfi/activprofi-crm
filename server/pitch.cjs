@@ -1,4 +1,5 @@
 const crypto = require('node:crypto');
+const displayFields = require('./display-fields.cjs');
 const {M} = require('./models.cjs');
 const store = require('./store.cjs');
 const {command} = require('./service.cjs');
@@ -121,7 +122,7 @@ function saveDeck(db, user, body) {
   const saved = command(db, user, (state, actor) => {
     const client = ownClient(state, actor, body.clientId);
     client.decks = Array.isArray(client.decks) ? client.decks : [];
-    const version = client.decks.reduce((max, item) => Math.max(max, Number(item.version) || 0), 0) + 1;
+    const version = displayFields.nextVersion(client.decks);
     const pdf = renderBlocksPdf(deckBlocks(template, client, deck));
     const file = putFile(db, client.id, 'deck', 'Deck-v' + version + '.pdf', pdf);
     savedDeck = {id: 'deck-' + crypto.randomBytes(3).toString('hex'), version, title: deck.title, slides: deck.slides, fileId: file.id, fileName: file.name, createdAt: new Date().toISOString()};

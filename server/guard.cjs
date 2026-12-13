@@ -2,6 +2,7 @@ const {M, Access, Leads, Communications, Inbox, Delivery} = require('./models.cj
 const {contactKeys, assertContactShape} = require('./contacts.cjs');
 const {HttpError, domainError} = require('./errors.cjs');
 const notify = require('./notify.cjs');
+const displayFields = require('./display-fields.cjs');
 const store = require('./store.cjs');
 const {hashPassword} = require('./passwords.cjs');
 
@@ -303,6 +304,7 @@ function applyProjects(state, user, presented, incoming) {
       if (!String(project.title || '').trim() || !String(project.client || '').trim()) throw new HttpError(400, 'Заполните название и заказчика');
       if (project.start && project.due && project.start > project.due) throw new HttpError(400, 'Начало позже срока');
       const team = runDomain(() => M.normalizeProjectTeam(state.users, user, project, null));
+      displayFields.project(project);
       state.projects.push({
         ...project,
         id,
@@ -321,6 +323,7 @@ function applyProjects(state, user, presented, incoming) {
     const current = state.projects.find(item => item.id === id);
     if (!current || !M.canProject(state, user, id)) throw new HttpError(403, 'Нет доступа к проекту');
     const keys = changedKeys(before, project);
+    displayFields.project(project, before);
     const shell = keys.filter(key => PROJECT_SHELL.includes(key) && !(key === 'budget' && !M.has(state, user, 'finance.view')));
     if (shell.length && !M.canManage(state, user, id)) throw new HttpError(403, 'Настройки проекта меняет руководитель или админ');
     if (shell.some(key => key === 'members' || key === 'leaderId' || key === 'pmId')) {
@@ -374,6 +377,7 @@ function applyClients(state, user, presented, incoming) {
     if (!before) {
       if (state.clients.some(item => item.id === id)) throw new HttpError(403, 'Нет доступа к клиенту');
       if (!M.has(state, user, 'clients.edit')) throw new HttpError(403, 'Добавление клиентов недоступно');
+      displayFields.client(client);
       const created = {...client, id, ownerId: M.has(state, user, 'leads.manage') && !M.onProbation(user) ? (client.ownerId || '') : user.id};
       if (!String(created.name || '').trim()) throw new HttpError(400, 'Заполните имя');
       if (created.amount != null && (!Number.isFinite(Number(created.amount)) || Number(created.amount) < 0)) throw new HttpError(400, 'Некорректная сумма');
@@ -392,6 +396,7 @@ function applyClients(state, user, presented, incoming) {
     if (same(before, client)) continue;
     const current = state.clients.find(item => item.id === id);
     if (!current || !M.canClient(state, user, current) || !M.has(state, user, 'clients.edit')) throw new HttpError(403, 'Нет доступа к клиенту');
+    displayFields.client(client, before);
     if ((client.ownerId || '') !== (current.ownerId || '') && (!M.has(state, user, 'leads.manage') || M.onProbation(user))) throw new HttpError(403, 'Назначать менеджера может руководитель отдела или админ');
     if (client.project && client.project !== current.project && !M.canProject(state, user, client.project)) throw new HttpError(403, 'Нет доступа к проекту');
     if (!client.inLeadBase && client.stageId) {

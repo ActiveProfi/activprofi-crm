@@ -66,6 +66,77 @@ async function login(port, loginName, password) {
   return cookieOf(response);
 }
 
+test('TC-01: reject unsafe project and version fields on all general writes and import', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {port, db} = app;
+  const cookie = await login(port, 'admin', 'admin-pass-1');
+  const headers = {'X-Requested-With': 'ActivProfi'};
+  const original = (await request(port, 'GET', '/api/workspace', {cookie})).json;
+  const marker = '" data-probe="tc01';
+  const snapshot = () => ({revision: store.revision(db), state: store.load(db)});
+  const before = snapshot();
+  const reject = async (method, url, body) => {
+    const result = await request(port, method, url, {body, cookie, headers});
+    assert.equal(result.status, 400, url);
+    assert.match(result.json.error, /Некорректное поле/, url);
+    assert.deepEqual(snapshot(), before);
+  };
+  for (const [kind, patch] of [
+    ['project', {mockup: {data: 'https://example.invalid/'}}],
+    ['project', {board: {assets: [{ratio: 0}]}}],
+    ['project', {board: {assets: [{annotations: [{x2: marker}]}]}}],
+    ['project', {board: {objects: [{kind: 'pen', points: [[marker, 1]]}]}}],
+    ['project', {board: {links: [{end: {x: marker}}]}}],
+    ['project', {board: {notes: [{color: marker}]}}],
+    ['client', {decks: [{version: marker}]}],
+    ['client', {proposals: [{version: [1]}]}],
+  ]) {
+    const workspace = structuredClone(original);
+    const list = kind + 's';
+    const data = Object.assign(workspace.state[list][0], patch);
+    await reject('POST', '/api/' + list, {...data, name: 'Test', title: 'Test', client: 'Test'});
+    await reject('PATCH', '/api/' + list + '/' + encodeURIComponent(data.id), patch);
+    await reject('POST', '/api/records', {items: [{kind, id: data.id, rev: data.recordRev || 1, data}]});
+    await reject('PUT', '/api/workspace', workspace);
+    await reject('POST', '/api/migration/import', workspace);
+  }
+});
+
+test('TC-01: legacy fields survive unrelated edits, including edits to the same board', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {port, db} = app;
+  const cookie = await login(port, 'admin', 'admin-pass-1');
+  const headers = {'X-Requested-With': 'ActivProfi'};
+  const state = store.load(db);
+  const project = state.projects[0];
+  const client = state.clients[0];
+  project.mockup = {data: 'old-format'};
+  project.board.notes[0].x = 'invalid';
+  client.decks = [{id: 'legacy', version: 'legacy'}];
+  db.transaction(() => store.save(db, state));
+  project.board.notes[0].text = 'Changed';
+  project.board.objects = [{id: 'line', kind: 'arrow', x: '2.5', y: 1, dx: -25.5, dy: 0, stroke: 2}];
+  for (const [url, body] of [
+    ['/api/projects/' + project.id, {board: project.board}],
+    ['/api/clients/' + client.id, {name: 'TC-01'}],
+  ]) {
+    const result = await request(port, 'PATCH', url, {body, cookie, headers});
+    assert.equal(result.status, 200, result.json.error);
+  }
+  const saved = store.load(db);
+  assert.deepEqual(saved.projects[0].mockup, project.mockup);
+  assert.deepEqual(saved.projects[0].board, project.board);
+  assert.deepEqual(saved.clients[0].decks, client.decks);
+});
+
 test('BS-01: reject NUL in identifiers and references before any write', async t => {
   const {app, dir} = await listen();
   t.after(async () => {

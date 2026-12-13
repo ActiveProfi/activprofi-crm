@@ -7,6 +7,7 @@ const {hashApiKey, newApiKey} = require('./passwords.cjs');
 const istok = require('./istok.cjs');
 const {normalizeDump, fallbackLogin} = require('./bootstrap.cjs');
 const notify = require('./notify.cjs');
+const displayFields = require('./display-fields.cjs');
 
 function command(db, user, fn) {
   let extra = {};
@@ -274,6 +275,8 @@ function importDump(db, requireActor, body) {
   }
   requireAdmin();
   const state = normalizeDump(body);
+  for (const project of state.projects) displayFields.project(project);
+  for (const client of state.clients) displayFields.client(client);
   let temporaryPasswords = [];
   const payload = db.transaction(() => {
     const user = requireAdmin();
