@@ -42,6 +42,97 @@ test('login lockout counts wrong passwords and then lets the right one through a
   assert.match(LOCK_MESSAGE, /15 минут/);
 });
 
+test('A-08: main locks and partial counts survive overflow, reserve survives a free slot', () => {
+  let time = 0;
+  const guard = createLoginGuard({now: () => time, capacity: 2, reserveSize: 1});
+  const window = 15 * 60 * 1000;
+  for (let i = 0; i < 8; i++) guard.fail('ip', 'locked');
+  for (let i = 0; i < 7; i++) guard.fail('ip', 'partial');
+  time = 100;
+  for (let i = 0; i < 7; i++) guard.fail('ip', 'reserve');
+  assert.equal(guard.status('ip', 'locked').retryMs, window - 100);
+  assert.equal(guard.fail('ip', 'partial').locked, true);
+  guard.success('partial');
+  assert.equal(guard.status('ip', 'reserve').locked, false);
+  assert.equal(guard.fail('ip', ' RESERVE ').locked, true);
+  guard.success('reserve');
+  time = window;
+  assert.equal(guard.status('ip', 'reserve').retryMs, 100);
+  time += 100;
+  assert.equal(guard.status('ip', 'reserve').locked, false);
+  guard.fail('ip', 'one');
+  guard.fail('ip', 'two');
+  guard.fail('ip', 'three');
+  for (let i = 0; i < 7; i++) guard.fail('ip', 'three');
+  assert.equal(guard.status('ip', 'one').locked, false);
+  assert.equal(guard.status('ip', 'two').locked, false);
+  assert.equal(guard.status('ip', 'four').locked, true);
+});
+
+test('A-08: a newly expired main slot is reused between reserve sweeps', () => {
+  let time = 10;
+  const guard = createLoginGuard({now: () => time, windowMs: 1000, capacity: 1, reserveSize: 1, accountLimit: 2});
+  guard.fail('ip', 'old');
+  time = 1000;
+  guard.status('ip', 'old');
+  time = 1010;
+  guard.fail('ip', 'new');
+  guard.fail('ip', 'new');
+  assert.equal(guard.status('ip', 'new').locked, true);
+  assert.equal(guard.status('ip', 'unrelated').locked, false);
+});
+
+test('A-08: late collisions and successful login cannot clear shared failures', () => {
+  let time = 0;
+  const guard = createLoginGuard({now: () => time, windowMs: 1000, capacity: 1, reserveSize: 1, accountLimit: 3});
+  guard.fail('ip', 'main');
+  guard.fail('ip', 'first');
+  time = 999;
+  guard.fail('ip', 'second');
+  guard.success('second');
+  time = 1000;
+  assert.equal(guard.fail('ip', 'second').retryMs, 1000);
+  guard.success('first');
+  time = 1999;
+  assert.equal(guard.status('ip', 'first').retryMs, 1);
+  time = 2000;
+  assert.equal(guard.status('ip', 'second').locked, false);
+});
+
+test('A-08: IP threshold stays at 40 when main expires and reserve remains active', () => {
+  let time = 0;
+  const guard = createLoginGuard({now: () => time, capacity: 1, reserveSize: 1, windowMs: 1000});
+  guard.fail('main', 'a');
+  guard.success('a');
+  time = 500;
+  for (let i = 0; i < 39; i++) {
+    assert.equal(guard.fail('reserve', 'a').locked, false);
+    guard.success('a');
+  }
+  time = 1000;
+  assert.equal(guard.fail('reserve', 'b').retryMs, 500);
+  guard.success('b');
+  assert.equal(guard.status('reserve', 'other').locked, true);
+  time = 1500;
+  assert.equal(guard.status('reserve', 'other').locked, false);
+});
+
+test('A-08: bounded keys retain long distinct inputs and repeated windows recover capacity', () => {
+  let time = 0;
+  const guard = createLoginGuard({now: () => time, windowMs: 1000, capacity: 2, reserveSize: 1, accountLimit: 2});
+  const prefix = 'x'.repeat(16000);
+  for (let cycle = 0; cycle < 5; cycle++) {
+    const login = prefix + cycle;
+    guard.fail('ip', login);
+    assert.equal(guard.fail('ip', login.toUpperCase()).locked, true);
+    assert.equal(guard.fail('ip', login + 'b').locked, false);
+    guard.fail('ip', 'overflow');
+    assert.equal(guard.fail('ip', 'overflow').locked, true);
+    assert.equal(guard.status('ip', login + 'b').locked, false);
+    time += 1000;
+  }
+});
+
 function request(port, method, pathname, {body, headers} = {}) {
   const http = require('node:http');
   return new Promise((resolve, reject) => {
