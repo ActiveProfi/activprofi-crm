@@ -151,6 +151,111 @@ function runAdminCli(dir, login, password) {
   assert.equal(result.status, 0);
 }
 
+const criticalWrites = [
+  ['/api/integration-keys', () => ({name: 'TC-04'})],
+  ['/api/telegram/token', () => ({token: '123456:synthetic_token_for_test_only'})],
+  ['/api/migration/import', workspace => workspace],
+  ['/api/records', ({state}) => {
+    const client = state.clients[0];
+    return {items: [{kind: 'client', id: client.id, rev: client.recordRev || 1, data: client}]};
+  }],
+  ['/api/workspace', workspace => workspace],
+];
+
+for (const [route, payload] of criticalWrites) {
+  test('TC-04: authorization at transaction boundary for ' + route, async t => {
+    const {app, dir} = await listen();
+    const {port, db} = app;
+    const other = openDatabase(path.join(dir, 'crm.sqlite'));
+    t.after(async () => {
+      other.close();
+      await app.close();
+      fs.rmSync(dir, {recursive: true, force: true});
+    });
+    const headers = {'X-Requested-With': 'ActivProfi'};
+    const method = route === '/api/workspace' ? 'PUT' : 'POST';
+    const transaction = db.transaction.bind(db);
+    const deliver = t.mock.method(require('./notify.cjs'), 'deliver');
+    const changes = () => db.get('SELECT total_changes() AS n').n;
+    let cookie = await login(port, 'admin', 'admin-pass-1');
+    const write = async (before, after) => {
+      const workspace = (await request(port, 'GET', '/api/workspace', {cookie})).json;
+      workspace.state.clients[0].name = 'TC-04 updated';
+      const count = changes();
+      // Interleave a second writer just before BEGIN or just after COMMIT.
+      const boundary = t.mock.method(db, 'transaction', fn => {
+        before?.();
+        const result = transaction(fn);
+        after?.();
+        return result;
+      }, {times: 1});
+      const response = await request(port, method, route, {headers, cookie, body: payload(workspace)});
+      assert.equal(boundary.mock.callCount(), 1);
+      if (response.status >= 400) assert.equal(changes(), count);
+      return response;
+    };
+    const row = other.get('SELECT data FROM users WHERE login = ?', 'admin');
+    const setFlags = patch => {
+      const user = {...JSON.parse(row.data), ...patch};
+      other.run('UPDATE users SET role = ?, data = ? WHERE id = ?', user.role, JSON.stringify(user), user.id);
+    };
+    for (const [patch, status] of [[{accountDisabled: true}, 401], [{mustChangePassword: true}, 403], [{role: 'developer'}, 403]]) {
+      const response = await write(() => setFlags(patch));
+      assert.equal(response.status, status);
+      setFlags({});
+    }
+    const denied = await write(() => runAdminCli(dir, 'admin', 'cli-reset-pass-1'));
+    assert.equal(denied.status, 401);
+    assert.equal(deliver.mock.callCount(), 0);
+
+    cookie = await login(port, 'admin', 'cli-reset-pass-1');
+    const accepted = await write(null, () => runAdminCli(dir, 'admin', 'cli-reset-pass-2'));
+    assert.equal(accepted.status, route === '/api/integration-keys' ? 201 : 200, accepted.json?.error);
+    assert.equal((await request(port, 'GET', '/api/auth/me', {cookie})).status, 401);
+    if (route === '/api/integration-keys') {
+      assert.equal(other.get('SELECT COUNT(*) AS n FROM integration_api_keys').n, 1);
+    } else if (route === '/api/telegram/token') {
+      assert.ok(other.get("SELECT value FROM app_settings WHERE key = 'telegram_bot_token'").value);
+    } else {
+      assert.ok(store.load(other).clients.some(client => client.name === 'TC-04 updated'));
+    }
+  });
+}
+
+test('TC-04: records and workspace use current client ownership and retain revision conflicts', async t => {
+  const {app, dir} = await listen();
+  const {port, db} = app;
+  const other = openDatabase(path.join(dir, 'crm.sqlite'));
+  t.after(async () => {
+    other.close();
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const cookie = await login(port, 'elena', 'demo-pass-1');
+  const headers = {'X-Requested-With': 'ActivProfi'};
+  const workspace = (await request(port, 'GET', '/api/workspace', {cookie})).json;
+  const client = workspace.state.clients.find(item => item.ownerId === workspace.user.id);
+  assert.ok(client);
+  const original = other.get('SELECT data FROM clients WHERE id = ?', client.id).data;
+  client.name = 'TC-04 stale edit';
+  const record = {kind: 'client', id: client.id, rev: client.recordRev || 1, data: client};
+  const save = (method, route, body) => request(port, method, route, {headers, cookie, body});
+  assert.equal((await save('POST', '/api/records', {items: [{...record, rev: record.rev + 1}]})).status, 409);
+  assert.equal((await save('PUT', '/api/workspace', {...workspace, revision: workspace.revision + 1})).status, 409);
+  const transaction = db.transaction.bind(db);
+  for (const [method, route, body] of [['POST', '/api/records', {items: [record]}], ['PUT', '/api/workspace', workspace]]) {
+    // Keep revisions fixed so the denial must come from the object permission check.
+    const transferred = JSON.stringify({...JSON.parse(original), ownerId: 'admin', project: ''});
+    t.mock.method(db, 'transaction', fn => {
+      other.run("UPDATE clients SET owner_id = 'admin', data = ? WHERE id = ?", transferred, client.id);
+      return transaction(fn);
+    }, {times: 1});
+    assert.equal((await save(method, route, body)).status, 403);
+    assert.equal(other.get('SELECT data FROM clients WHERE id = ?', client.id).data, transferred);
+    other.run('UPDATE clients SET owner_id = ?, data = ? WHERE id = ?', client.ownerId, original, client.id);
+  }
+});
+
 test('TC-03: CLI reset between password comparison and session creation rejects stale login', async t => {
   const {app, dir} = await listen();
   t.after(async () => {

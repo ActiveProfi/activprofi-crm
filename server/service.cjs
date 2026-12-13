@@ -266,11 +266,17 @@ function exportDump(db, user) {
   return {exportedAt: new Date().toISOString(), schema: 2, state};
 }
 
-function importDump(db, user, body) {
-  if (user.role !== 'admin') throw new HttpError(403, 'Загрузку выгрузки делает администратор');
+function importDump(db, requireActor, body) {
+  function requireAdmin() {
+    const user = requireActor();
+    if (user.role !== 'admin') throw new HttpError(403, 'Загрузку выгрузки делает администратор');
+    return user;
+  }
+  requireAdmin();
   const state = normalizeDump(body);
   let temporaryPasswords = [];
   const payload = db.transaction(() => {
+    const user = requireAdmin();
     const hashes = new Map(db.all('SELECT id, password_hash, login, data FROM users').map(row => [row.id, row]));
     const blocked = new Map();
     for (const row of hashes.values()) {

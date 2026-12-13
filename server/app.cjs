@@ -169,7 +169,7 @@ async function editWorkspace(db, session, mutate) {
   const current = workspacePayload(db, session.user);
   const draft = structuredClone(current.state);
   const result = mutate(draft) || {};
-  const saved = mergeWorkspace(db, session.user, current.revision, draft);
+  const saved = mergeWorkspace(db, () => session.user, current.revision, draft);
   return {...saved, ...result};
 }
 
@@ -317,16 +317,16 @@ async function route(req, res, db, cfg) {
   }
 
   if (pathname === '/api/records' && method === 'POST') {
-    const session = requireUser(db, req);
+    requireUser(db, req);
     const body = await readJson(req);
-    return send(res, 200, saveRecords(db, session.user, body.items));
+    return send(res, 200, saveRecords(db, () => requireUser(db, req).user, body.items));
   }
 
   if (pathname === '/api/workspace' && method === 'PUT') {
-    const session = requireUser(db, req);
+    requireUser(db, req);
     const body = await readJson(req);
     if (!body.state || typeof body.state !== 'object') throw new HttpError(400, 'Нет данных для сохранения');
-    return send(res, 200, mergeWorkspace(db, session.user, body.revision, body.state));
+    return send(res, 200, mergeWorkspace(db, () => requireUser(db, req).user, body.revision, body.state));
   }
 
   if (pathname === '/api/employees/access' && method === 'POST') {
@@ -573,9 +573,10 @@ async function route(req, res, db, cfg) {
     return send(res, 200, {keys: service.listIntegrationKeys(db, session.user)});
   }
   if (pathname === '/api/integration-keys' && method === 'POST') {
-    const session = requireUser(db, req);
+    requireUser(db, req);
     const body = await readJson(req, 32 * 1024);
-    return send(res, 201, service.createIntegrationKey(db, session.user, body.name, body.scope));
+    const key = db.transaction(() => service.createIntegrationKey(db, requireUser(db, req).user, body.name, body.scope));
+    return send(res, 201, key);
   }
   const keyMatch = pathname.match(/^\/api\/integration-keys\/([^/]+)$/);
   if (keyMatch && method === 'DELETE') {
@@ -620,8 +621,9 @@ async function route(req, res, db, cfg) {
     return send(res, 200, service.exportDump(db, session.user));
   }
   if (pathname === '/api/migration/import' && method === 'POST') {
-    const session = requireUser(db, req);
-    return send(res, 200, service.importDump(db, session.user, await readJson(req, 48 * 1024 * 1024)));
+    requireUser(db, req);
+    const body = await readJson(req, 48 * 1024 * 1024);
+    return send(res, 200, service.importDump(db, () => requireUser(db, req).user, body));
   }
 
   if (pathname.startsWith('/api/telegram')) {
@@ -643,7 +645,8 @@ async function route(req, res, db, cfg) {
     if (pathname === '/api/telegram' && method === 'GET') return send(res, 200, bot.overview(session.user));
     if (pathname === '/api/telegram/token' && method === 'POST') {
       const body = await readJson(req, 16 * 1024);
-      return send(res, 200, bot.setToken(session.user, body.token));
+      const status = db.transaction(() => bot.setToken(requireUser(db, req).user, body.token));
+      return send(res, 200, status);
     }
     if (pathname === '/api/telegram/token' && method === 'DELETE') return send(res, 200, bot.setToken(session.user, ''));
     if (pathname === '/api/telegram/link' && method === 'POST') {

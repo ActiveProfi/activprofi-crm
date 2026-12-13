@@ -581,10 +581,11 @@ function applyGoogle(state, user, incoming) {
   state.googleClientId = String(next).slice(0, 200);
 }
 
-function saveRecords(db, user, items) {
+function saveRecords(db, requireActor, items) {
   if (!Array.isArray(items) || !items.length) throw new HttpError(400, 'Нет изменений для сохранения');
   let events = [];
   const result = db.transaction(() => {
+    const user = requireActor();
     const state = store.load(db);
     upgradeInPlace(state);
     const before = structuredClone(state);
@@ -628,9 +629,10 @@ function saveRecords(db, user, items) {
   return result;
 }
 
-function mergeWorkspace(db, user, revision, incoming) {
+function mergeWorkspace(db, requireActor, revision, incoming) {
   let events = [];
   const result = db.transaction(() => {
+    const user = requireActor();
     const current = store.revision(db);
     if (Number(revision) !== current) throw new HttpError(409, 'Данные изменились на сервере. Обновите страницу и повторите действие.');
     const state = store.load(db);
