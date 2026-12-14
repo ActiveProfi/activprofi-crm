@@ -792,5 +792,5 @@ function linkTelegram(db, user, id, body, ctx = {}) {
 
 module.exports = {
   overview, create, update, chat, sendMail, ingestMail, knownSender, createTelemost, aiCheck, linkTelegram,
-  canSeeClientChat, canLinkClientChat, access, letter, openQuestions, addWorkDays, estimateDue, maskPhones, safeClient, STATUSES, HOUR_KINDS,
+  canSeeClientChat, canLinkClientChat, access, getRequest, letter, openQuestions, addWorkDays, estimateDue, maskPhones, safeClient, STATUSES, HOUR_KINDS,
 };

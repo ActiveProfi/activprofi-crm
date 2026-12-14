@@ -35,6 +35,61 @@ function titles(list) {
   return (list?.items || []).map(item => item.title);
 }
 
+test('AE-05: bell rechecks client and task access, personal delivery uses fixed text', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-bell-'));
+  const app = await start({
+    host: '127.0.0.1', port: 0, databasePath: path.join(dir, 'crm.sqlite'),
+    seedDemo: true, seedPassword: 'demo-pass-1', adminLogin: 'admin', adminPassword: 'admin-pass-1',
+    sessionDays: 2, cookieSecure: false, telegramMock: true, telegramPoll: false, sipuniMock: true, sipuniSync: false,
+  });
+  t.after(() => app.close());
+  const {db, port} = app;
+  const store = require('./store.cjs');
+  const state = store.load(db);
+  const client = state.clients.find(c => c.ownerId === 'sales');
+  const task = state.tasks.find(item => item.assigneeId === 'anna' && item.projectId === '1');
+  const events = [
+    {userId: 'sales', kind: 'lead-assigned', refKind: 'client', refId: client.id},
+    {userId: 'anna', kind: 'task-new', refKind: 'task', refId: task.id},
+  ].map(event => ({...event, title: 'Private title', body: 'Private body'}));
+  const cookies = [await login(port, 'elena', 'demo-pass-1'), await login(port, 'anna', 'demo-pass-1')];
+  notify.insert(db, events);
+  for (const event of events) assert.equal(notify.list(db, event.userId).items[0].body, event.body);
+  db.run("INSERT INTO telegram_personal(user_id,chat_id) VALUES ('anna','900')");
+  const sent = [];
+  notify.setSender(db, (...args) => sent.push(args));
+  notify.deliver(db, events);
+  client.ownerId = 'admin';
+  task.assigneeId = 'lead';
+  store.save(db, state);
+  for (const cookie of cookies) {
+    const list = (await request(port, 'GET', '/api/notifications', {cookie})).json;
+    assert.equal(list.unread, 1);
+    const item = list.items[0];
+    assert.deepEqual([item.title, item.body, item.refKind, item.refId], ['Объект больше недоступен', '', '', '']);
+    const read = (await request(port, 'POST', '/api/notifications/read', {cookie, body: {id: item.id}})).json;
+    assert.equal(read.unread, 0);
+    assert.ok(read.items[0].readAt);
+    assert.equal(read.items[0].title, item.title);
+    assert.equal(read.items[0].refId, '');
+  }
+  assert.deepEqual(sent, [['900', 'Новая задача']]);
+  const call = notify.missedCall({dutyUserId: 'sales', phone: '+7 999 111-22-33'});
+  db.run("INSERT INTO sipuni_unknown(phone,assignee) VALUES ('79991112233','sales')");
+  notify.insert(db, [call]);
+  assert.ok(notify.list(db, 'sales').items.some(item => item.refId === call.refId));
+  db.run("UPDATE sipuni_unknown SET assignee = 'admin' WHERE phone = '79991112233'");
+  assert.ok(!JSON.stringify(notify.list(db, 'sales')).includes(call.refId));
+  notify.setSender(db, () => { throw Error('offline'); });
+  notify.insert(db, [events[1]]);
+  notify.deliver(db, [events[1]]);
+  assert.equal(notify.list(db, 'anna').unread, 1);
+  notify.insert(db, Array(51).fill(events[0]));
+  assert.equal(notify.list(db, 'sales').unread, 50);
+  assert.equal(notify.markRead(db, 'sales', {all: true}).unread, 0);
+  assert.equal(db.get("SELECT count(*) n FROM notifications WHERE user_id = 'sales' AND read_at = ''").n, 0);
+});
+
 test('completion is the same for everyone and money splits by stage', () => {
   const state = {
     users: [{id: 'admin', role: 'admin', name: 'Ксения'}, {id: 'anna', role: 'developer', name: 'Анна'}, {id: 'lead', role: 'leader', name: 'Мария', active: true}, {id: 'pm', role: 'pm', name: 'Дмитрий', active: true}],
@@ -144,7 +199,10 @@ test('bell, reviewer, time, balance, mailing preview and telegram link', async (
     assert.equal(again.status, 200, JSON.stringify(again.json));
     const sentAfter = app.telegram.memory.sent.filter(item => String(item.chat_id) === '900');
     assert.ok(sentAfter.some(item => item.text.includes('Готово')));
-    assert.ok(sentAfter.some(item => item.text.includes('Вторая задача')));
+    assert.equal(sentAfter.filter(item => item.text === 'Новая задача').length, 1);
+    assert.ok(!sentAfter.some(item => item.text.includes('Вторая задача')));
+    const local = await request(app.port, 'GET', '/api/notifications', {cookie: anna});
+    assert.ok(local.json.items.some(item => item.refId === 'task-bell-2' && item.body === 'Вторая задача'));
 
     const tooBig = await request(app.port, 'POST', '/api/payments/invoice', {cookie: elena, body: {clientId: '4', amount: 90000, note: 'Много'}});
     assert.equal(tooBig.status, 409);

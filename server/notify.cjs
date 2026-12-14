@@ -95,6 +95,19 @@ function insert(db, events) {
   }
 }
 
+// Personal Telegram copies cannot be recalled when access changes.
+const personalText = new Map(Object.entries({
+  'sales-task': 'Новое дело по клиенту', 'task-new': 'Новая задача',
+  'task-review': 'Задача на проверке', 'task-rework': 'Задачу вернули на доработку',
+  'project-bare': 'Новый проект без команды', 'project-mention': 'Вас упомянули в проекте',
+  'lead-assigned': 'Вам назначен лид', upsell: 'Пора предложить допродажу',
+  'missed-call': 'Пропущенный звонок', 'mail-in': 'Письмо от клиента',
+  'presale-new': 'Назначена заявка на пресейл', 'presale-answers': 'Ответы клиента получены',
+  'presale-questions': 'Список вопросов готов', 'presale-estimate': 'Техническая оценка готова',
+  'presale-review': 'Подтвердите часы оценки', 'presale-chat': 'Сообщение в чате пресейла',
+  'presale-mail': 'Письмо по пресейлу отправлено', 'presale-mail-in': 'Ответ клиента по пресейлу',
+}));
+
 function deliver(db, events) {
   const sender = senders.get(db);
   if (!sender) return;
@@ -102,7 +115,7 @@ function deliver(db, events) {
     const chat = db.get('SELECT chat_id FROM telegram_personal WHERE user_id = ?', event.userId)?.chat_id;
     if (!chat) continue;
     try {
-      const result = sender(chat, event.title + (event.body ? '\n' + event.body : ''));
+      const result = sender(chat, personalText.get(event.kind) || 'Новое уведомление в CRM');
       if (result && typeof result.catch === 'function') result.catch(() => {});
     } catch { /* без бота остаётся колокольчик */ }
   }
@@ -114,11 +127,55 @@ function publish(db, before, after, actorId) {
   return events;
 }
 
+function visibility(db, userId, rows) {
+  const {M, Leads} = require('./models.cjs');
+  const state = require('./store.cjs').load(db);
+  require('./guard.cjs').upgradeInPlace(state);
+  const user = state.users.find(item => item.id === userId && item.active !== false);
+  if (!user) return () => false;
+  const clients = new Set(M.visibleClients(state, user).map(item => item.id));
+  const taskIds = new Set(rows.filter(row => row.ref_kind === 'task').map(row => row.ref_id));
+  const tasks = M.visibleTasks({...state, tasks: state.tasks.filter(task => taskIds.has(task.id))}, user);
+  return row => {
+    const id = row.ref_id;
+    if (!id) return false;
+    switch (row.ref_kind) {
+      case 'client': return clients.has(id);
+      case 'task': return tasks.some(task => task.id === id);
+      case 'project': {
+        const project = M.project(state, id);
+        return project && (row.kind === 'project-mention'
+          ? require('./project-chat.cjs').discussionAccess(db, state, user, project)
+          : M.canProject(state, user, id));
+      }
+      case 'presale': {
+        const presale = require('./presale.cjs');
+        const request = presale.getRequest(db, id);
+        if (!request) return false;
+        const rights = presale.access(state, user, request);
+        return ['presale-mail', 'presale-mail-in'].includes(row.kind) ? rights.readMail : rights.see;
+      }
+      case 'call': {
+        const call = db.get("SELECT assignee FROM sipuni_unknown WHERE phone = ? AND client_id = '' AND dismissed_at = ''", Leads.phone(id));
+        return call && !M.onProbation(user) && (user.role === 'admin' || user.role === 'rop' || call.assignee === userId);
+      }
+      default: return false;
+    }
+  };
+}
+
 function list(db, userId) {
   const rows = db.all('SELECT id, kind, title, body, ref_kind, ref_id, created_at, read_at FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 50', userId);
+  if (!rows.length) return {unread: 0, items: []};
+  const visible = visibility(db, userId, rows);
   return {
     unread: rows.filter(row => !row.read_at).length,
-    items: rows.map(row => ({id: row.id, kind: row.kind, title: row.title, body: row.body, refKind: row.ref_kind, refId: row.ref_id, createdAt: row.created_at, readAt: row.read_at || ''})),
+    items: rows.map(row => ({
+      id: row.id, createdAt: row.created_at, readAt: row.read_at || '',
+      ...(visible(row)
+        ? {kind: row.kind, title: row.title, body: row.body, refKind: row.ref_kind, refId: row.ref_id}
+        : {kind: '', title: 'Объект больше недоступен', body: '', refKind: '', refId: ''}),
+    })),
   };
 }
 

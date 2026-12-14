@@ -7,23 +7,28 @@ function notifyButton() {
 }
 
 async function loadNotes() {
-  if (!state) return false;
+  if (!state) return;
   const response = await fetch('/api/notifications', {headers: {'X-Requested-With': 'ActivProfi'}});
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) return false;
+  if (!response.ok || !Array.isArray(data.items)) throw Error(data.error || 'Не удалось загрузить уведомления');
   const previous = notifyUnread;
   notifyItems = data.items || [];
   notifyUnread = data.unread || 0;
   return previous !== notifyUnread;
 }
 
-function notifyOpen() {
+async function notifyOpen() {
+  const changed = await loadNotes();
+  if (!state) return;
+  if (changed) {
+    const button = document.querySelector('[data-action="notify-open"]');
+    if (button) button.outerHTML = notifyButton();
+  }
   const rows = notifyItems.map(item => `<button type="button" class="client-row" data-action="notify-read" data-id="${esc(item.id)}"><div><strong>${esc(item.title)}</strong><p>${esc(item.body || '')}</p></div><small>${item.readAt ? 'прочитано' : 'новое'}</small></button>`).join('');
   modal('Уведомления', `<div id="notify-list">${rows || '<p class="hint">Пока пусто. Новая задача, лид, проверка и пропущенный звонок появятся здесь.</p>'}</div><div class="actions"><button type="button" class="btn" data-action="notify-read-all">Отметить прочитанными</button><button type="button" class="btn" data-action="notify-telegram">Привязать Telegram</button></div><p class="hint">Если бот не подключён, сообщения остаются только в этом списке.</p>`, '', () => 'saved');
 }
 
 async function notifyRead(id) {
-  const item = notifyItems.find(entry => entry.id === id);
   const response = await fetch('/api/notifications/read', {
     method: 'POST',
     headers: {'Content-Type': 'application/json', 'X-Requested-With': 'ActivProfi'},
@@ -33,6 +38,7 @@ async function notifyRead(id) {
   if (!response.ok) throw Error(data.error || 'Не удалось отметить уведомление');
   notifyItems = data.items || [];
   notifyUnread = data.unread || 0;
+  const item = notifyItems.find(entry => entry.id === id);
   if (item?.refKind === 'client' && item.refId) { selected = item.refId; page = 'clients'; }
   if (item?.refKind === 'project' && item.refId) { projectId = item.refId; page = 'project'; if (item.kind === 'project-mention') projectTab = 'discussions'; }
   if (item?.refKind === 'task' && item.refId) page = 'tasks';
