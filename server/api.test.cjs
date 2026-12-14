@@ -1375,3 +1375,92 @@ test('TC-02: import and resave preserve distinct communication IDs and URL spell
   assert.equal(store.load(db).communications[0].link,raw);
   assert.equal(store.load(db).communications[0].note,'real change');
 });
+
+test('BS-02: sales task boundaries survive all save routes and SQLite reload', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const cookie = await login(app.port, 'elena', 'demo-pass-1');
+  const call = (method, route, body) => request(app.port, method, route, {
+    cookie, headers: {'X-Requested-With': 'ActivProfi'}, body,
+  });
+  const load = async () => (await call('GET', '/api/workspace')).json;
+  const initial = await load();
+  const clientId = initial.state.clients.find(c => c.ownerId === initial.user.id).id;
+  const created = await call('POST', '/api/tasks', {clientId, title: 'BS-02', due: '2027-01-01', kind: 'todo'});
+  assert.equal(created.status, 201);
+  const ws = await load();
+  const task = ws.state.tasks.find(row => row.title === 'BS-02');
+  const route = '/api/tasks/' + task.id;
+  const read = () => app.db.get('SELECT data FROM tasks WHERE id = ?', task.id).data;
+  const original = read();
+  assert.equal((await call('PATCH', route, {createdBy: 'other', title: 'invalid'})).status, 403);
+  const record = data => ({items: [{kind: 'task', id: task.id, rev: task.recordRev || 1, data}]});
+  assert.equal((await call('POST', '/api/records', record({...task, assigneeId: 'anna'}))).status, 403);
+  const invalid = structuredClone(ws);
+  invalid.state.tasks.find(row => row.id === task.id).clientId = 'other';
+  assert.equal((await call('PUT', '/api/workspace', invalid)).status, 403);
+  assert.equal(read(), original);
+  const done = {...task, status: 'Готово', completedAt: require('./models.cjs').M.today()};
+  const saved = await call('POST', '/api/records', record(done));
+  assert.equal(saved.status, 200, JSON.stringify(saved.json?.error));
+  assert.equal(JSON.parse(read()).completedAt, done.completedAt);
+  assert.equal((await call('POST', '/api/records', record(done))).status, 409);
+});
+
+test('BS-02: saving previously completed tasks preserves the date until a status transition', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {M} = require('./models.cjs');
+  const cookie = await login(app.port, 'admin', 'admin-pass-1');
+  const call = (method, route, body) => request(app.port, method, route, {
+    cookie, headers: {'X-Requested-With': 'ActivProfi'}, body,
+  });
+  const load = async () => (await call('GET', '/api/workspace')).json;
+  const initial = await load();
+  const old = '2001-01-01';
+  const clientId = initial.state.clients[0].id;
+  const projectId = initial.state.projects[0].id;
+  for (const link of [{projectId}, {clientId}]) {
+    const title = 'BS-02 ' + Object.keys(link)[0];
+    const created = await call('POST', '/api/tasks', {...link, title, due: '2027-01-01'});
+    assert.equal(created.status, 201);
+    const task = created.json.state.tasks.find(row => row.title === title);
+    const read = () => JSON.parse(app.db.get('SELECT data FROM tasks WHERE id = ?', task.id).data);
+    app.db.run('UPDATE tasks SET status = ?, data = ? WHERE id = ?', 'Готово',
+      JSON.stringify({...read(), status: 'Готово', remaining: 0, completedAt: old}), task.id);
+    const ws = await load();
+    const row = ws.state.tasks.find(item => item.id === task.id);
+    const before = structuredClone(row);
+    const edit = patch => M.updateTask(ws.state, ws.user, task.id, patch);
+    const save = () => call('POST', '/api/records', {items: [
+      {kind: 'task', id: row.id, rev: row.recordRev || 1, data: row},
+    ]});
+    edit({status: row.status, ...(link.projectId ? {remaining: 0} : {})});
+    assert.equal((await save()).status, 200);
+    assert.deepEqual(row, before);
+    assert.equal(read().completedAt, old);
+    // With no changed records the UI falls back to a workspace save.
+    const fresh = await load();
+    M.updateTask(fresh.state, fresh.user, task.id, {status: 'Готово'});
+    assert.equal((await call('PUT', '/api/workspace', fresh)).status, 200);
+    assert.equal(read().completedAt, old);
+    const patch = body => call('PATCH', '/api/tasks/' + row.id, body);
+    assert.equal((await patch({title: 'Invalid', completedAt: M.today()})).status, 403);
+    assert.equal(read().title, title);
+    assert.equal((await patch({title: 'Edited'})).status, 200);
+    assert.equal(read().completedAt, old);
+    assert.equal((await patch({status: 'В работе'})).status, 200);
+    assert.equal(read().completedAt, '');
+    assert.equal((await patch({status: 'Готово'})).status, 200);
+    assert.equal(read().completedAt, M.today());
+    delete row.completedAt;
+    edit({status: 'Готово'});
+    assert.equal(Object.hasOwn(row, 'completedAt'), false);
+  }
+});

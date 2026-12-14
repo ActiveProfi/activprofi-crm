@@ -469,3 +469,34 @@ test('LK «Мои сообщения»: client chat — client message without o
     fs.rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test('BS-02: task edits preserve discussion boundaries and authorized assignments', async () => {
+  const {app, dir} = await boot();
+  try {
+    const c = await logins(app.port);
+    const call = (cookie, method, url, body) => request(app.port, method, url, {cookie, body});
+    const created = await call(c.sales, 'POST', '/api/tasks', {clientId: 'anna', title: 'Call', due: '2027-01-01'});
+    assert.equal(created.status, 201);
+    const task = created.json.state.tasks.find(row => row.title === 'Call');
+    const discussion = '/api/projects/p2/discussion';
+    assert.equal((await call(c.sales, 'GET', discussion)).status, 403);
+    assert.equal((await call(c.sales, 'PATCH', '/api/tasks/' + task.id, {projectId: 'p2'})).status, 403);
+    assert.equal((await call(c.sales, 'GET', discussion)).status, 403);
+    assert.equal((await call(c.sales, 'POST', discussion, {text: 'blocked'})).status, 403);
+    const edit = body => call(c.admin, 'PATCH', '/api/tasks/t1', body);
+    for (const body of [{projectId: ''}, {projectId: 'p2'}, {support: true}, {timeEntries: [{}]}, {completedAt: '2020-01-01'}]) {
+      assert.equal((await edit(body)).status, 403);
+    }
+    assert.equal((await call(c.dev2, 'GET', '/api/projects/p1/discussion')).status, 200);
+    const result = await edit({assigneeId: 'dev', reviewerId: 'dev', remaining: 3, title: 'Updated'});
+    assert.equal(result.status, 200);
+    const updated = result.json.state.tasks.find(row => row.id === 't1');
+    assert.equal(updated.priority, 'Средний');
+    assert.equal(updated.assigneeId, 'dev');
+    assert.equal(updated.reviewerId, 'dev');
+    assert.equal((await call(c.dev, 'GET', '/api/projects/p1/discussion')).status, 200);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});

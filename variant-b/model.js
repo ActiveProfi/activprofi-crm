@@ -68,18 +68,30 @@ function addTask(s,u,input){
  const p=project(s,input.projectId);if(input.assigneeId&&!p.members.includes(input.assigneeId)&&input.assigneeId!=='admin')throw Error('Исполнитель должен участвовать в проекте');
  if(input.reviewerId&&!memberOk(s,input.projectId,input.reviewerId))throw Error('Проверяющий должен участвовать в проекте');
  if(input.type==='chat'&&!p.members.includes(input.peerId))throw Error('Выберите участника проекта для обсуждения');
- const t={...input,id:uid(),title:input.title.trim(),assigneeId:input.assigneeId||'',reviewerId:input.reviewerId||'',status:'В очереди',createdBy:u.id,createdAt:today(),estimate:+input.estimate,remaining:+input.remaining,timeEntries:Array.isArray(input.timeEntries)?input.timeEntries:[]};s.tasks.push(t);return t;
+ const fields=Object.fromEntries(projectTaskFields.filter(key=>Object.hasOwn(input,key)).map(key=>[key,input[key]]));
+ const t={...fields,projectId:input.projectId,id:uid(),title:input.title.trim(),assigneeId:input.assigneeId||'',reviewerId:input.reviewerId||'',status:'В очереди',createdBy:u.id,createdAt:today(),estimate:+input.estimate,remaining:+input.remaining,timeEntries:[]};s.tasks.push(t);return t;
+}
+const salesTaskFields=['title','description','start','due','status'];
+const projectTaskFields=[...salesTaskFields,'estimate','remaining','type','peerId','assigneeId','reviewerId'];
+function applyTaskPatch(t,patch){
+ const wasDone=t.status==='Готово';
+ Object.assign(t,patch);
+ const done=t.status==='Готово';
+ if(done!==wasDone)t.completedAt=done?today():'';
+ if(done&&!isSalesTask(t))t.remaining=0;
+ return t;
 }
 function updateTask(s,u,id,patch){const t=s.tasks.find(t=>t.id===id);if(!t||!canTask(s,u,t))throw Error('Нет доступа к задаче');
- if(isSalesTask(t)){if(patch.status&&!statuses.includes(patch.status))throw Error('Неизвестный статус');if('title'in patch&&!String(patch.title||'').trim())throw Error('Введите название');Object.assign(t,patch);if(t.status==='Готово')t.completedAt=today();return t}
+ const allowed=isSalesTask(t)?salesTaskFields:projectTaskFields;
+ if(Object.keys(patch).some(key=>!allowed.includes(key)))throw Error('Нет доступа к изменению служебных полей задачи');
+ if(Object.hasOwn(patch,'status')&&!statuses.includes(patch.status))throw Error('Неизвестный статус');
+ if(isSalesTask(t)){if('title'in patch&&!String(patch.title||'').trim())throw Error('Введите название');return applyTaskPatch(t,patch)}
  if('assigneeId' in patch&&patch.assigneeId!==t.assigneeId){if(!canAssign(s,u,t.projectId))throw Error('Назначать исполнителя могут только админ и руководитель проекта');if(patch.assigneeId&&!project(s,t.projectId).members.includes(patch.assigneeId)&&patch.assigneeId!=='admin')throw Error('Исполнитель должен участвовать в проекте')}
  if('reviewerId' in patch&&(patch.reviewerId||'')!==(t.reviewerId||'')){if(!canAssign(s,u,t.projectId)&&!canManage(s,u,t.projectId))throw Error('Проверяющего назначает руководитель проекта');if(patch.reviewerId&&!memberOk(s,t.projectId,patch.reviewerId))throw Error('Проверяющий должен участвовать в проекте')}
- if(patch.projectId&&patch.projectId!==t.projectId)throw Error('Проект существующей задачи менять нельзя');
  const manager=canManage(s,u,t.projectId);if(!manager&&Object.keys(patch).some(k=>!['status','remaining',...(canAssign(s,u,t.projectId)?['assigneeId','reviewerId']:[])].includes(k)))throw Error('Можно изменить только состояние своей работы');
- if(patch.status&&!statuses.includes(patch.status))throw Error('Неизвестный статус');
  if('remaining' in patch&&(!Number.isFinite(+patch.remaining)||+patch.remaining<0))throw Error('Проверьте оставшийся объём');
  const next={...t,...patch};if(next.type==='chat'&&!project(s,t.projectId).members.includes(next.peerId))throw Error('Выберите участника проекта для обсуждения');if(!next.title?.trim())throw Error('Введите название задачи');if(next.start&&next.start>next.due)throw Error('Начало не может быть позже срока');
- Object.assign(t,patch);if(t.status==='Готово'){t.remaining=0;t.completedAt=today()}else if(patch.status){t.completedAt=''}return t;
+ return applyTaskPatch(t,patch);
 }
 function logTime(s,u,taskId,input){const t=s.tasks.find(item=>item.id===taskId);if(!t||!canTask(s,u,t))throw Error('Нет доступа к задаче');const hours=Number(input?.hours);if(!Number.isFinite(hours)||hours<=0||hours>24)throw Error('Укажите часы, больше нуля и не больше 24');const date=String(input?.date||'');if(!/^\d{4}-\d{2}-\d{2}$/.test(date))throw Error('Укажите дату');const comment=String(input?.comment||'').trim().slice(0,500);t.timeEntries=Array.isArray(t.timeEntries)?t.timeEntries:[];const entry={id:uid(),hours,date,comment,by:u.id};t.timeEntries.push(entry);return entry}
 function loggedHours(task){return (task?.timeEntries||[]).reduce((sum,entry)=>sum+(Number(entry.hours)||0),0)}

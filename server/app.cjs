@@ -540,7 +540,7 @@ async function route(req, res, db, cfg) {
     const saved = await editWorkspace(db, session, draft => {
       const task = draft.tasks.find(item => item.id === id);
       if (!task) throw new HttpError(404, 'Задача не найдена');
-      Object.assign(task, body, {id});
+      draft.tasks[draft.tasks.indexOf(task)] = {...task, ...body, id};
     });
     return send(res, 200, saved);
   }

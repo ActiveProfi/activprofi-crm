@@ -456,12 +456,16 @@ function applyTasks(state, user, presented, incoming) {
       continue;
     }
     if (same(before, task)) continue;
-    const patch = {};
-    for (const key of changedKeys(before, task)) patch[key] = task[key];
+    const keys = changedKeys(before, task);
+    // The UI runs the same model and sends its computed completion date.
+    const patch = Object.fromEntries(keys.filter(key => key !== 'completedAt').map(key => [key, task[key]]));
     const updated = runDomain(() => {
       const copy = structuredClone(state);
       return M.updateTask(copy, user, id, patch);
     });
+    if (keys.includes('completedAt') && (!Object.keys(patch).length || task.completedAt !== updated.completedAt)) {
+      throw new HttpError(403, 'Нет доступа к изменению даты завершения задачи');
+    }
     const index = state.tasks.findIndex(item => item.id === id);
     state.tasks[index] = updated;
   }
