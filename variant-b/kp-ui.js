@@ -252,13 +252,14 @@ function kpShowInputs(root, inputs, first) {
   const comment = root.querySelector('#kp-in-comment');
   const meeting = root.querySelector('#kp-in-meeting');
   if (first) {
+    root.dataset.expectedProjectId = inputs.projectId || '';
     comment.value = inputs.comment || '';
     const manual = inputs.meetingText || '';
     root._kpAuto = '';
     if (manual) { meeting.value = manual; root.querySelector('#kp-in-meeting-hint').textContent = 'Текст внесён менеджером.'; }
     else if (inputs.meetingAuto) { meeting.value = inputs.meetingAuto.text; root._kpAuto = inputs.meetingAuto.text; root.querySelector('#kp-in-meeting-hint').textContent = 'Подставлено автоматически: ' + inputs.meetingAuto.source + '. Можно поправить.'; }
     else root.querySelector('#kp-in-meeting-hint').textContent = 'Встречи с расшифровкой в CRM нет. Вставьте текст вручную или оставьте пустым.';
-    root.querySelector('#kp-in-comment-hint').textContent = inputs.projectId ? 'Сохраняется в проекте «' + (inputs.projectTitle || '') + '» («О проекте»).' : 'У сделки нет проекта: комментарий сохранится в самой сделке.';
+    root.querySelector('#kp-in-comment-hint').textContent = inputs.projectId ? 'Сохраняется в проекте «' + (inputs.projectTitle || '') + '» («О проекте»).' : 'Комментарий сохранится в сделке.';
   }
   for (const role of ['presale', 'tz']) root.querySelector(`[data-kp-file=${role}] .kp-file-status`).textContent = kpFileLine(inputs[role]);
 }
@@ -280,7 +281,7 @@ async function kpLoadInputs(client, root) {
 
 async function kpSaveInputs(client, root, quiet) {
   if (root.dataset.inputsLoaded !== '1') return;
-  const body = {clientId: client.id, comment: root.querySelector('#kp-in-comment').value};
+  const body = {clientId: client.id, expectedProjectId: root.dataset.expectedProjectId, comment: root.querySelector('#kp-in-comment').value};
   const meeting = root.querySelector('#kp-in-meeting').value;
   if (!(root._kpAuto && meeting === root._kpAuto)) body.meetingText = meeting;
   try {
@@ -303,7 +304,7 @@ async function kpUploadFile(client, root, input) {
     if (file.size > 2 * 1024 * 1024) throw Error('Файл больше 2 МБ');
     status.textContent = 'Загружаю «' + file.name + '»…';
     const data = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] || ''); reader.onerror = () => reject(Error('Не удалось прочитать файл')); reader.readAsDataURL(file); });
-    const saved = await kpApi('/api/kp/inputs/file', {clientId: client.id, role: input.dataset.role, name: file.name, data});
+    const saved = await kpApi('/api/kp/inputs/file', {clientId: client.id, expectedProjectId: root.dataset.expectedProjectId, role: input.dataset.role, name: file.name, data});
     kpShowInputs(root, saved.inputs, false);
     if (!saved.readable) status.textContent += ' Внимание: ' + (saved.problem || 'текст из файла не прочитался') + '.';
   } catch (error) {
@@ -354,7 +355,7 @@ async function kpRunAgent(client, root, regen) {
   try {
     if (!kpCatalogue.length) await loadKp();
     await kpSaveInputs(client, root, false);
-    const body = {clientId: client.id, selected: kpSelected(root)};
+    const body = {clientId: client.id, expectedProjectId: root.dataset.expectedProjectId, selected: kpSelected(root)};
     if (style) body.style = style;
     if (regen) {
       const value = name => root.querySelector('[name=' + name + ']')?.value.trim() || '';

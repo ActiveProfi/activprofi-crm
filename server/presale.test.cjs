@@ -481,6 +481,57 @@ test('Telemost meeting is created by API only with a token; mail parser keeps on
   assert.equal(parsed.text, 'Ответ\n\nok');
 });
 
+test('A-02: assigned presale keeps client meeting, admin sees project, fallback rechecks assignment', async t => {
+  const seen = [];
+  let revoke = false;
+  let reassign = false;
+  const {app, dir} = await boot({ycApiKey:'mock', ycFolderId:'mock', ycFallbackModel:'mock', ycFetch:async (_, options) => {
+    seen.push(JSON.parse(options.body).messages[1].text);
+    if (revoke) {
+      const state = store.load(app.db);
+      state.users.find(u => u.id === 'ps').active = false;
+      store.save(app.db, state);
+      return {ok:false,status:503,text:async () => ''};
+    }
+    return {ok:true, status:200, text:async () => {
+      if (reassign) app.db.run('UPDATE presale_requests SET presale_id = ? WHERE id = ?', 'ps2', created.json.request.id);
+      const marks = reassign ? [{id:'g2', answered:true, evidence:'late answer'}] : [];
+      return JSON.stringify({result:{alternatives:[{message:{text:JSON.stringify({marks})}}]}});
+    }};
+  }});
+  t.after(async () => { await app.close(); fs.rmSync(dir,{recursive:true,force:true}); });
+  const sales = await login(app.port,'elena','elena-pass-1');
+  const ps = await login(app.port,'petr','petr-pass-1');
+  const admin = await login(app.port,'admin','admin-pass-1');
+  const created = await request(app.port,'POST','/api/presale/requests',{cookie:sales,body:{clientId:'anna',presaleId:'ps',category:'bot',hourLimit:6}});
+  const check = cookie => request(app.port,'POST','/api/presale/requests/'+created.json.request.id+'/ai-check',{cookie});
+  const state = store.load(app.db);
+  state.clients.find(c => c.id === 'anna').project = 'p';
+  state.projects.push({id:'p',title:'Project',members:[],leaderId:'admin'});
+  state.communications.push({id:'mp',kind:'meeting',entityType:'project',entityId:'p',createdAt:'2026-02-01',transcript:'PRIVATE '.repeat(10)});
+  store.save(app.db,state);
+  assert.equal((await check(ps)).status,400);
+  assert.equal(seen.length,0);
+  state.communications.push({id:'mc',kind:'meeting',entityType:'client',entityId:'anna',createdAt:'2026-01-01',transcript:'PUBLIC '.repeat(10)});
+  store.save(app.db,state);
+  assert.equal((await check(ps)).status,200);
+  assert.match(seen[0],/PUBLIC/);
+  assert.doesNotMatch(seen[0],/PRIVATE/);
+  assert.equal((await check(admin)).status,200);
+  assert.match(seen[1],/PRIVATE/);
+  const stored = () => app.db.get('SELECT data FROM presale_requests WHERE id = ?', created.json.request.id).data;
+  const before = stored();
+  reassign = true;
+  assert.equal((await check(ps)).status,403);
+  assert.equal(stored(), before);
+  assert.equal(seen.length,3);
+  app.db.run('UPDATE presale_requests SET presale_id = ? WHERE id = ?', 'ps', created.json.request.id);
+  reassign = false;
+  revoke = true;
+  assert.equal((await check(ps)).status,401);
+  assert.equal(seen.length,4);
+});
+
 test('AI agent marks answered questions from meeting notes; presale confirms them', async () => {
   const seen = [];
   const ycFetch = async (url, options) => {

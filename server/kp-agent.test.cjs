@@ -360,7 +360,7 @@ test('агент без файлов и расшифровки: только в�
   try {
     const elena = await login(app.port, 'elena', 'demo-pass-1');
     // клиент 4 — без проекта, без документов
-    const saved = await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {clientId: '4', comment: 'Салон красоты, хотят запись и напоминания. Клиент ценит скорость.'}});
+    const saved = await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {expectedProjectId: '', clientId: '4', comment: 'Салон красоты, хотят запись и напоминания. Клиент ценит скорость.'}});
     assert.equal(saved.status, 200, JSON.stringify(saved.json));
     assert.equal(saved.json.inputs.commentWhere, 'сделка');
     answers.push(modelAnswer({variants: []}));
@@ -395,7 +395,7 @@ test('явная цена менеджера: из выбора, из комме
   const app = await boot(answers, calls);
   try {
     const elena = await login(app.port, 'elena', 'demo-pass-1');
-    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {clientId: '4', comment: 'Договорились на 70 000 за бота.'}});
+    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {expectedProjectId: '', clientId: '4', comment: 'Договорились на 70 000 за бота.'}});
     // модель называет цену 70 000 (она есть в комментарии) и выдуманную 12 345 для ассистента
     answers.push(modelAnswer({variants: [{name: 'Бот и ассистент', promo: true, lines: [{code: 'P01', price: 70000}, {code: 'P02', price: 12345}]}]}));
     const first = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01'}, {code: 'P02'}]})).result;
@@ -404,7 +404,7 @@ test('явная цена менеджера: из выбора, из комме
     assert.match(first.note, /Цены менеджера вне прайса[\s\S]*P01 — 70\s000 ₽ вместо 65\s000 ₽/);
     assert.match(first.note, /12\s345 ₽ для P02 не названа менеджером/);
     // цена, вручную поставленная в форме, сохраняется даже без поля price у модели
-    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {clientId: '4', comment: ''}});
+    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {expectedProjectId: '', clientId: '4', comment: ''}});
     answers.push(modelAnswer({variants: [{name: 'Бот', promo: true, lines: [{code: 'P01'}]}]}));
     const second = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01', price: 59000}]})).result;
     assert.equal(second.draft.variants[0].lines[0].price, 59000);
@@ -424,7 +424,7 @@ test('перегенерация: предыдущий черновик и пр�
   try {
     const elena = await login(app.port, 'elena', 'demo-pass-1');
     answers.push(modelAnswer({variants: [{name: 'Бот и ассистент', promo: true, lines: [{code: 'P01', price: 70000}, {code: 'P02'}]}], note: {prepared: 'ok'}}));
-    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {clientId: '4', comment: 'бот за 70000'}});
+    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {expectedProjectId: '', clientId: '4', comment: 'бот за 70000'}});
     const first = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01'}, {code: 'P02'}]})).result;
     assert.equal(first.draft.variants[0].lines[0].price, 70000);
     // без правок и без черновика — понятные ошибки
@@ -461,7 +461,7 @@ test('поля окна: комментарий в проект или сдел�
     const oleg = await login(app.port, 'oleg', 'demo-pass-1');
     const maria = await login(app.port, 'maria', 'demo-pass-1');
     // клиент 1 привязан к проекту 1, elena состоит в проекте
-    const saved = await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {clientId: '1', comment: 'Акцент на скорости', meetingText: 'Клиент: «хотим бота». Саммари: бот и напоминания.'}});
+    const saved = await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {expectedProjectId: '1', clientId: '1', comment: 'Акцент на скорости', meetingText: 'Клиент: «хотим бота». Саммари: бот и напоминания.'}});
     assert.equal(saved.status, 200, JSON.stringify(saved.json));
     assert.equal(saved.json.inputs.projectId, '1');
     assert.equal(saved.json.inputs.commentWhere, 'проект');
@@ -488,7 +488,7 @@ test('поля окна: комментарий в проект или сдел�
     assert.match(calls.at(-1).body.messages[1].text, /РАСШИФРОВКА ВИДЕОВСТРЕЧИ С КЛИЕНТОМ И САММАРИ \(Телемост «Знакомство» от 2026-12-05, из CRM\)\nСаммари встречи:\nНужен ассистент/);
     assert.match(run1.sources.meeting, /Телемост/);
     // ручной текст важнее автоподстановки
-    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {clientId: '2', meetingText: 'Мой текст встречи'}});
+    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {expectedProjectId: auto.json.inputs.projectId, clientId: '2', meetingText: 'Мой текст встречи'}});
     answers.push(modelAnswer());
     await runAgent(app.port, elena, {clientId: '2', selected: [{code: 'P02'}]});
     assert.match(calls.at(-1).body.messages[1].text, /\(вставлено менеджером\)\nМой текст встречи/);
@@ -503,20 +503,20 @@ test('файлы пресейла и ТЗ: в проект сделки или �
     const oleg = await login(app.port, 'oleg', 'demo-pass-1');
     const docx = makeDocx(['Нужен бот для записи на стрижку']);
     // сделка 1 с проектом: файл попадает в «Документы для КП» проекта
-    const up = await request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {clientId: '1', role: 'presale', name: 'пресейл.docx', data: docx.toString('base64')}});
+    const up = await request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {expectedProjectId: '1', clientId: '1', role: 'presale', name: 'пресейл.docx', data: docx.toString('base64')}});
     assert.equal(up.status, 200, JSON.stringify(up.json).slice(0, 300));
     assert.equal(up.json.readable, true);
     assert.deepEqual([up.json.inputs.presale.name, up.json.inputs.presale.where], ['пресейл.docx', 'проект']);
     const material = up.json.state.materials.find(item => item.projectId === '1' && item.role === 'presale');
     assert.equal(material.name, 'пресейл.docx');
     // сделка 4 без проекта: файл хранится у сделки, повторная загрузка заменяет
-    const txt1 = await request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {clientId: '4', role: 'tz', name: 'тз.txt', data: Buffer.from('ТЗ: версия 1').toString('base64')}});
+    const txt1 = await request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {expectedProjectId: '', clientId: '4', role: 'tz', name: 'тз.txt', data: Buffer.from('ТЗ: версия 1').toString('base64')}});
     assert.equal(txt1.json.inputs.tz.where, 'сделка');
-    await request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {clientId: '4', role: 'tz', name: 'тз-v2.txt', data: 'data:text/plain;base64,' + Buffer.from('ТЗ: версия 2, нужна оплата').toString('base64')}});
+    await request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {expectedProjectId: '', clientId: '4', role: 'tz', name: 'тз-v2.txt', data: 'data:text/plain;base64,' + Buffer.from('ТЗ: версия 2, нужна оплата').toString('base64')}});
     assert.equal(app.db.get('SELECT COUNT(*) AS n FROM kp_client_docs WHERE client_id = ?', '4').n, 1);
     assert.equal((await request(app.port, 'GET', '/api/kp/inputs?clientId=4', {cookie: elena})).json.inputs.tz.name, 'тз-v2.txt');
     // отказы
-    const bad = async body => request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {clientId: '4', role: 'tz', ...body}});
+    const bad = async body => request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {expectedProjectId: '', clientId: '4', role: 'tz', ...body}});
     assert.match((await bad({name: 'a.exe', data: 'QQ=='})).json.error, /pdf, docx или txt/);
     assert.match((await bad({name: 'a.pdf', data: Buffer.from('не pdf').toString('base64')})).json.error, /не PDF/);
     assert.match((await bad({name: 'a.docx', data: Buffer.from('xx').toString('base64')})).json.error, /не docx/);
@@ -525,7 +525,7 @@ test('файлы пресейла и ТЗ: в проект сделки или �
     assert.match((await bad({role: 'other', name: 'a.txt', data: 'QQ=='})).json.error, /пресейл или ТЗ/);
     assert.equal((await request(app.port, 'POST', '/api/kp/inputs/file', {cookie: oleg, body: {clientId: '1', role: 'tz', name: 'a.txt', data: 'QQ=='}})).status, 403);
     // нечитаемый pdf сообщает о проблеме, но сохраняется
-    const scan = await request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {clientId: '4', role: 'presale', name: 'скан.pdf', data: Buffer.from('%PDF-1.4 пусто').toString('base64')}});
+    const scan = await request(app.port, 'POST', '/api/kp/inputs/file', {cookie: elena, body: {expectedProjectId: '', clientId: '4', role: 'presale', name: 'скан.pdf', data: Buffer.from('%PDF-1.4 пусто').toString('base64')}});
     assert.equal(scan.status, 200);
     assert.equal(scan.json.readable, false);
     assert.ok(scan.json.problem);
@@ -636,7 +636,7 @@ test('агент v4: бриф аудитории, страница КП, «Бы�
   process.env.KP_PDF_CHROME = '/nonexistent/chrome';
   try {
     const elena = await login(app.port, 'elena', 'demo-pass-1');
-    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {clientId: '4', comment: 'Учебный центр, нужна запись через бота и CRM для заявок компаний.'}});
+    await request(app.port, 'PUT', '/api/kp/inputs', {cookie: elena, body: {expectedProjectId: '', clientId: '4', comment: 'Учебный центр, нужна запись через бота и CRM для заявок компаний.'}});
     answers.push(modelAnswer({variants: [{name: 'Бот и CRM', promo: true, lines: [{code: 'P01'}, {code: 'P04'}]}]}));
     const result = (await runAgent(app.port, elena, {clientId: '4', selected: [{code: 'P01'}, {code: 'P04'}]})).result;
     assert.equal(result.draft.variants.length, 2, 'CRM добавила второй вариант');
@@ -765,4 +765,77 @@ test('страница КП: разные раскладки и стили да�
   }
   const sizes = new Set(Object.values(html).map(item => item.replace(/@font-face[^}]+}/g, '').length));
   assert.equal(sizes.size, 4, 'вёрстка разная');
+});
+
+test('A-02: independent document slots, meeting, stale form and model retries', async t => {
+  const calls = [], pages = [];
+  const app = await boot([modelAnswer()], calls, pages);
+  t.after(() => app.close());
+  const cookie = await login(app.port, 'elena', 'demo-pass-1');
+  const clientId = '1';
+  const change = fn => command(app.db, {id:'admin'}, state => {
+    const client = state.clients.find(c => c.id === clientId);
+    fn(state, state.projects.find(p => p.id === client.project), client.ownerId);
+  });
+  let actor;
+  change((s,p,id) => {
+    actor = {id};
+    p.members = p.members.filter(x => x !== id);
+    p.title = 'PRIVATE_TITLE';
+    p.kpManagerComment = 'PRIVATE_COMMENT';
+    s.materials = s.materials.filter(m => m.projectId !== p.id);
+    s.materials.push({id:'m-a02', projectId:p.id, role:'tz', name:'PRIVATE.txt', data:'data:text/plain;base64,' + Buffer.from('PRIVATE_CONTENT').toString('base64')});
+    for (const entityType of ['client','project']) s.communications.push({id:'a02-'+entityType, kind:'meeting', entityType, entityId:'1',
+      createdAt:entityType === 'client' ? '2026-01-01' : '2026-02-01', transcript:entityType === 'client' ? 'PUBLIC_MEETING' : 'PRIVATE_MEETING'});
+  });
+  const get = async () => (await request(app.port,'GET','/api/kp/inputs?clientId=1',{cookie})).json.inputs;
+  const put = body => request(app.port,'PUT','/api/kp/inputs',{cookie,body:{clientId,...body}});
+  const dto = await get();
+  assert.equal(dto.projectId, '');
+  assert.match(dto.meetingAuto.text,/PUBLIC_MEETING/);
+  assert.equal((await put({expectedProjectId:'1',comment:'PRIVATE_COMMENT'})).status,409);
+  const saved = await put({expectedProjectId:'',comment:'PUBLIC_COMMENT'});
+  assert.equal(saved.json.inputs.comment,'PUBLIC_COMMENT');
+  for (const role of ['presale','tz']) {
+    const up = await request(app.port,'POST','/api/kp/inputs/file',{cookie,body:{expectedProjectId:'',clientId,role,name:role+'.txt',data:Buffer.from('PUBLIC_'+role).toString('base64')}});
+    assert.equal(up.json.inputs[role].where,'сделка');
+    assert.doesNotMatch(JSON.stringify(up.json.inputs),/PRIVATE/);
+  }
+  async function rejectLegacyWrites(comment) {
+    const snapshot = () => {
+      const state = require('./store.cjs').load(app.db);
+      return {
+        client: state.clients.find(c => c.id === clientId),
+        project: state.projects.find(p => p.id === '1'),
+        materials: state.materials,
+        files: app.db.all('SELECT * FROM kp_client_docs WHERE client_id = ? ORDER BY id', clientId),
+      };
+    };
+    const before = snapshot();
+    const response = await put({comment, meetingText:'stale transcript'});
+    assert.equal(response.status, 409);
+    assert.match(response.json.error, /Скопируйте/);
+    for (const role of ['presale', 'tz']) {
+      const body = {clientId, role, name:'stale.txt', data:Buffer.from('stale content').toString('base64')};
+      assert.equal((await request(app.port, 'POST', '/api/kp/inputs/file', {cookie, body})).status, 409);
+    }
+    assert.deepEqual(snapshot(), before);
+  }
+  await rejectLegacyWrites('PRIVATE_COMMENT');
+  const body = {clientId,selected:[{code:'P02'}]};
+  const {result} = await runAgent(app.port,cookie,body);
+  assert.ok(result.draft);
+  assert.doesNotMatch(JSON.stringify([dto,saved.json.inputs,calls,pages,result]),/PRIVATE/);
+  for (const marker of ['PUBLIC_presale','PUBLIC_tz','PUBLIC_COMMENT','PUBLIC_MEETING']) assert.ok(JSON.stringify(calls).includes(marker),marker);
+  change((s,p,id) => p.members.push(id));
+  await rejectLegacyWrites('PUBLIC_COMMENT');
+  const allowed = await agent.collect(app.db,actor,body);
+  for (const marker of ['PUBLIC_presale','PRIVATE_CONTENT','PRIVATE_MEETING','PRIVATE_COMMENT','PRIVATE_TITLE']) assert.ok(allowed.text.includes(marker),marker);
+  let sent = 0;
+  await assert.rejects(agent.run(app.db,actor,body,{ycApiKey:'mock',ycFolderId:'mock',ycFetch:async () => {
+    sent++;
+    change((s,p,id) => { p.members = p.members.filter(x => x !== id); });
+    return {ok:false,status:400,text:async () => 'schema'};
+  }}), {status:409});
+  assert.equal(sent,1);
 });

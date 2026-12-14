@@ -162,6 +162,7 @@ function selectedBlock(selected) {
 async function collect(db, user, body, options = {}) {
   const state = store.load(db);
   const {actor, client, project} = inputs.access(state, user, body?.clientId);
+  if (body?.expectedProjectId !== undefined) inputs.checkProject(project, body.expectedProjectId);
   const saved = inputs.inputsOf(db, state, actor, client, project);
   const presaleSlot = inputs.docSlot(db, state, client, project, 'presale');
   const tzSlot = inputs.docSlot(db, state, client, project, 'tz');
@@ -247,6 +248,7 @@ function agentSettings(cfg = {}) {
 }
 
 async function callModel(settings, model, messages, opts = {}) {
+  settings.beforeSend?.();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), settings.timeoutMs);
   let response;
@@ -559,6 +561,9 @@ async function run(db, user, body, cfg = {}, options = {}) {
   const started = Date.now();
   const params = runParams(body);
   const collected = await collect(db, user, {...body, selected: params.selected}, options);
+  settings.beforeSend = () => inputs.checkAccess(db, user, {
+    clientId: collected.client.id, expectedProjectId: collected.project?.id || '',
+  });
   if (!settings.apiKey || !settings.folder) throw Object.assign(new HttpError(409, 'Агент КП не настроен: на сервере нет ключа YandexGPT или каталога. Обратитесь к администратору.'), {why: 'no key'});
   const messages = buildMessages(collected, params);
   const models = [settings.model, settings.model, settings.fallback].filter(Boolean);
@@ -572,6 +577,7 @@ async function run(db, user, body, cfg = {}, options = {}) {
       log({status: 'ok', mode: params.previous ? 'regen' : 'new', user: collected.actor.login || collected.actor.id, client: collected.client.id, model, ms: Date.now() - started, selected: params.selected.length, tokensIn: answer.usage.inputTextTokens || '?', tokensOut: answer.usage.completionTokens || '?', variants: result.draft.variants.length, warnings: result.warnings.length});
       if (options.noPage) return {ok: true, model, ...result, sources: collected.sources, regenerated: Boolean(params.previous), ms: Date.now() - started};
       const built = await pageAgent.buildPage({call: pageCaller(settings, collected), collected, draft: result.draft, params, hide: hidesecrets, log});
+      settings.beforeSend();
       const codes = result.draft.variants.flatMap(variant => variant.lines.map(item => item.code));
       const demo = kpPage.suggestDemo([collected.comment, collected.client.company, collected.client.name, collected.client.clientTask, collected.project?.title, built.page?.cover?.sub, built.page?.brief?.niche].join(' '), built.page?.brief?.niche ? [] : codes);
       let note = result.note;

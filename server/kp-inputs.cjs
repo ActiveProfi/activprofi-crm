@@ -19,17 +19,29 @@ function clip(value, max) {
   return String(value ?? '').replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, max);
 }
 
+function accessibleProject(state, actor, client) {
+  return client.project && M.canProject(state, actor, client.project) ? M.project(state, client.project) : null;
+}
+
+function checkProject(project, expectedId) {
+  if (expectedId !== (project?.id || '')) {
+    throw new HttpError(409, 'Форма устарела. Скопируйте правки перед обновлением вкладки. После обновления проверьте место сохранения и выберите файл заново.');
+  }
+}
+
 function access(state, user, clientId) {
   const actor = state.users.find(item => item.id === user.id);
-  if (!actor || !ALLOWED_ROLES.has(actor.role)) throw new HttpError(403, 'Агент КП доступен администратору и менеджеру по продажам');
+  if (!actor || actor.active === false || !ALLOWED_ROLES.has(actor.role)) throw new HttpError(403, 'Агент КП доступен администратору и менеджеру по продажам');
   const client = state.clients.find(item => item.id === String(clientId || ''));
   if (!client || !M.canClient(state, actor, client)) throw new HttpError(403, 'Это не ваша сделка');
-  const project = client.project ? (state.projects || []).find(item => item.id === String(client.project)) || null : null;
+  const project = accessibleProject(state, actor, client);
   return {actor, client, project};
 }
 
 function checkAccess(db, user, body) {
-  return access(store.load(db), user, body?.clientId);
+  const current = access(store.load(db), user, body?.clientId);
+  if (body?.expectedProjectId !== undefined) checkProject(current.project, body.expectedProjectId);
+  return current;
 }
 
 function projectDocs(state, projectId) {
@@ -101,6 +113,7 @@ function getInputs(db, user, clientId) {
 function saveInputs(db, user, body) {
   return command(db, user, (state, actor) => {
     const {client, project} = access(state, actor, body?.clientId);
+    checkProject(project, body.expectedProjectId);
     if (typeof body.comment === 'string') {
       const comment = clip(body.comment, MAX_COMMENT);
       if (project && M.canProject(state, actor, project.id)) {
@@ -135,11 +148,13 @@ function decodeFile(body) {
 async function saveFile(db, user, body, options = {}) {
   const role = String(body?.role || '');
   if (!FILE_ROLES[role]) throw new HttpError(400, 'Выберите, что это за файл: пресейл или ТЗ');
-  checkAccess(db, user, body);
+  const initial = access(store.load(db), user, body.clientId);
+  checkProject(initial.project, body.expectedProjectId);
   const file = decodeFile(body);
   const read = await documentText({name: file.name, bytes: file.bytes}, options);
   const saved = command(db, user, (state, actor) => {
     const {client, project} = access(state, actor, body.clientId);
+    checkProject(project, initial.project?.id || '');
     if (project && M.canProject(state, actor, project.id)) {
       state.materials.push({id: crypto.randomUUID(), projectId: project.id, name: file.name, mime: file.mime, data: 'data:' + file.mime + ';base64,' + file.bytes.toString('base64'), createdBy: actor.id, createdAt: M.today(), role});
     } else {
@@ -151,4 +166,4 @@ async function saveFile(db, user, body, options = {}) {
   return {...saved, readable: Boolean(read.text), problem: read.problem || ''};
 }
 
-module.exports = {access, checkAccess, getInputs, saveInputs, saveFile, docSlot, meetingAuto, inputsOf, projectDocs, FILE_ROLES, FILE_EXT, MAX_FILE, ALLOWED_ROLES};
+module.exports = {access, accessibleProject, checkProject, checkAccess, getInputs, saveInputs, saveFile, docSlot, meetingAuto, inputsOf, projectDocs, FILE_ROLES, FILE_EXT, MAX_FILE, ALLOWED_ROLES};

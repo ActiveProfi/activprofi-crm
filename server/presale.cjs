@@ -726,11 +726,24 @@ async function aiCheck(db, user, id, ctx = {}) {
   const rights = assertSee(state, actor, request);
   if (!rights.work) throw new HttpError(403, 'Проверку запускает пресейл');
   const kpAgent = require('./kp-agent.cjs');
-  const {meetingAuto} = require('./kp-inputs.cjs');
+  const {meetingAuto, accessibleProject, checkProject} = require('./kp-inputs.cjs');
   const settings = kpAgent.agentSettings(ctx.cfg || {});
   if (!settings.apiKey || !settings.folder) throw new HttpError(400, 'ИИ-агент не подключён: на сервере нет YC_API_KEY или YC_FOLDER_ID');
   const client = state.clients.find(item => item.id === request.clientId) || {};
-  const auto = meetingAuto(state, client, client.project ? M.project(state, client.project) : null);
+  const project = accessibleProject(state, actor, client);
+  const auto = meetingAuto(state, client, project);
+  function currentRequest() {
+    const now = snapshot(db, user);
+    const fresh = getRequest(db, id);
+    if (!assertSee(now.state, now.actor, fresh).work || fresh.clientId !== request.clientId) {
+      throw new HttpError(403, 'Доступ к заявке изменился');
+    }
+    const current = now.state.clients.find(item => item.id === fresh.clientId);
+    if (!current) throw new HttpError(409, 'Сделка недоступна');
+    checkProject(accessibleProject(now.state, now.actor, current), project?.id || '');
+    return fresh;
+  }
+  settings.beforeSend = currentRequest;
   const material = [request.meetingNotes && 'Заметки пресейла по ходу встречи:\n' + request.meetingNotes, client.kpMeetingText && 'Текст встречи из карточки:\n' + client.kpMeetingText, auto?.text].filter(Boolean).join('\n\n').slice(0, 24000);
   if (material.length < 40) throw new HttpError(400, 'Нет текста встречи: впишите заметки по ходу встречи или добавьте расшифровку в карточку клиента');
   const questions = lists.questionsFor(request.category).filter(item => (request.checklist?.[item.id]?.state || 'open') === 'open');
@@ -749,7 +762,7 @@ async function aiCheck(db, user, id, ctx = {}) {
   const valid = new Set(questions.map(item => item.id));
   const marks = (Array.isArray(parsed.marks) ? parsed.marks : []).filter(item => valid.has(item?.id)).map(item => ({id: item.id, answered: item.answered === true, evidence: clip(item.evidence, 300)}));
   db.transaction(() => {
-    const fresh = getRequest(db, id);
+    const fresh = currentRequest();
     fresh.aiCheck = {at: now(), model: answer.model, marks};
     writeRequest(db, fresh);
   });
