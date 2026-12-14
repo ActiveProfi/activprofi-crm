@@ -640,6 +640,49 @@ for (const revoke of ['project', 'account', 'session']) {
   });
 }
 
+test('AE-02: inbox follows client group access and current bindings', async t => {
+  const {app, dir} = await boot();
+  const db = openDatabase(path.join(dir, 'crm.sqlite'));
+  t.after(async () => { db.close(); await app.close(); fs.rmSync(dir, {recursive: true, force: true}); });
+  const state = store.load(db);
+  state.projects.find(p => p.id === 'p1').members.push('sales');
+  const anna = state.clients.find(c => c.id === 'anna');
+  state.clients.push({...anna, id: 'other', ownerId: 'lead', phone: '', email: 'other@example.test'});
+  store.save(db, state);
+  const cookie = await login(app.port, 'elena', 'elena-pass-1');
+  const get = async url => {
+    const res = await request(app.port, 'GET', url, {cookie});
+    assert.equal(res.status, 200);
+    return res.json;
+  };
+  const inbox = () => get('/api/project-chat/inbox');
+  const receive = (id, name) => app.telegram.applyUpdate({update_id: id, message: {
+    message_id: id, date: 1765000000 + id, chat: {id: -id, type: 'supergroup', title: name},
+    from: {id, first_name: name}, text: name + ' text'
+  }});
+  const link = (client, id) => db.run("INSERT INTO telegram_links VALUES ('client', ?, ?)", client, String(-id));
+  receive(101, 'Hidden');
+  link('other', 101);
+  const empty = {total: 0, projects: 0, items: []};
+  assert.deepEqual((await get('/api/projects/p1/client-chat')).telegram.groups, []);
+  assert.deepEqual(await inbox(), empty);
+  receive(102, 'Visible');
+  link('anna', 102);
+  const visible = await inbox();
+  assert.equal(visible.total, 1);
+  assert.equal(visible.items[0].preview, 'Visible text');
+  assert.deepEqual((await get('/api/projects/p1/client-chat')).telegram.groups.map(g => g.chatId), ['-102']);
+  const actor = {id: 'sales'};
+  assert.deepEqual(chat.inbox(db, actor), empty);
+  assert.deepEqual(chat.inbox(db, actor, {telegram: {canSeeChat: app.telegram.canSeeChat, status: () => ({connected: false})}}), visible);
+  db.run("DELETE FROM telegram_links WHERE scope = 'client'");
+  assert.deepEqual(await inbox(), empty);
+  link('anna', 102);
+  assert.deepEqual(await inbox(), visible);
+  db.run("UPDATE telegram_links SET project_id = 'other' WHERE scope = 'client'");
+  assert.deepEqual(await inbox(), empty);
+});
+
 test('AE-01: project mail scopes, private drafts and recipient binding', async t => {
   const {dir, databasePath} = baseDb();
   const db = openDatabase(databasePath);

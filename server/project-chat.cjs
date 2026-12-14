@@ -234,17 +234,12 @@ function internalPending(db, state, actor, project) {
     .map(row => ({id: String(row.id), userId: row.user_id, text: row.text, at: row.created_at, mentioned: String(row.mentions || '').split(',').includes(actor.id)}));
 }
 
-function clientPending(db, state, actor, project) {
+function clientPending(db, state, actor, project, bot) {
   const rights = clientRights(state, actor, project);
   if (!rights.see) return [];
   const events = [];
-  const chats = new Set();
-  const own = db.get("SELECT chat_id FROM telegram_links WHERE scope = 'project' AND project_id = ?", project.id);
-  if (own) chats.add(String(own.chat_id));
-  for (const client of clientsOf(state, project)) {
-    const link = db.get("SELECT chat_id FROM telegram_links WHERE scope = 'client' AND project_id = ?", client.id);
-    if (link) chats.add(String(link.chat_id));
-  }
+  const groups = bot ? groupsOf(db, bot, actor, state, project, rights) : [];
+  const chats = new Set(groups.map(group => String(group.chatId)));
   for (const chatId of chats) {
     for (const row of db.all('SELECT id, crm_user_id, tg_name, text, sent_at FROM telegram_messages WHERE chat_id = ? ORDER BY id', chatId)) {
       if (!row.crm_user_id && String(row.text || '').trim() === SERVICE_TEXT) continue;
@@ -285,7 +280,7 @@ function inbox(db, user, ctx = {}) {
         fullProject: M.canProject(state, actor, project.id),
       });
     }
-    const client = clientPending(db, state, actor, project);
+    const client = clientPending(db, state, actor, project, ctx.telegram);
     if (client.length) {
       const first = client[0];
       const last = client[client.length - 1];

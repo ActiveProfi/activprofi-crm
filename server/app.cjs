@@ -910,7 +910,7 @@ async function route(req, res, db, cfg) {
 
   if (pathname === '/api/project-chat/inbox' && method === 'GET') {
     const session = requireUser(db, req);
-    return send(res, 200, projectChat.inbox(db, session.user));
+    return send(res, 200, projectChat.inbox(db, session.user, {telegram: telegramByDb.get(db)}));
   }
 
   // Чаты проекта: «Обсуждение» (внутреннее) и «Чат с клиентом».
