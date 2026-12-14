@@ -71,8 +71,8 @@ function addTask(s,u,input){
  const fields=Object.fromEntries(projectTaskFields.filter(key=>Object.hasOwn(input,key)).map(key=>[key,input[key]]));
  const t={...fields,projectId:input.projectId,id:uid(),title:input.title.trim(),assigneeId:input.assigneeId||'',reviewerId:input.reviewerId||'',status:'В очереди',createdBy:u.id,createdAt:today(),estimate:+input.estimate,remaining:+input.remaining,timeEntries:[]};s.tasks.push(t);return t;
 }
-const salesTaskFields=['title','description','start','due','status'];
-const projectTaskFields=[...salesTaskFields,'estimate','remaining','type','peerId','assigneeId','reviewerId'];
+const salesTaskFields=['title','description','start','due','status','remaining'];
+const projectTaskFields=[...salesTaskFields,'estimate','type','peerId','assigneeId','reviewerId'];
 function applyTaskPatch(t,patch){
  const wasDone=t.status==='Готово';
  Object.assign(t,patch);
@@ -85,7 +85,9 @@ function updateTask(s,u,id,patch){const t=s.tasks.find(t=>t.id===id);if(!t||!can
  const allowed=isSalesTask(t)?salesTaskFields:projectTaskFields;
  if(Object.keys(patch).some(key=>!allowed.includes(key)))throw Error('Нет доступа к изменению служебных полей задачи');
  if(Object.hasOwn(patch,'status')&&!statuses.includes(patch.status))throw Error('Неизвестный статус');
- if(isSalesTask(t)){if('title'in patch&&!String(patch.title||'').trim())throw Error('Введите название');return applyTaskPatch(t,patch)}
+ if(isSalesTask(t)){
+  if(Object.hasOwn(patch,'remaining')&&(!Number.isFinite(patch.remaining)||patch.remaining<0))throw Error('Проверьте оставшийся объём');
+  if('title'in patch&&!String(patch.title||'').trim())throw Error('Введите название');return applyTaskPatch(t,patch)}
  if('assigneeId' in patch&&patch.assigneeId!==t.assigneeId){if(!canAssign(s,u,t.projectId))throw Error('Назначать исполнителя могут только админ и руководитель проекта');if(patch.assigneeId&&!project(s,t.projectId).members.includes(patch.assigneeId)&&patch.assigneeId!=='admin')throw Error('Исполнитель должен участвовать в проекте')}
  if('reviewerId' in patch&&(patch.reviewerId||'')!==(t.reviewerId||'')){if(!canAssign(s,u,t.projectId)&&!canManage(s,u,t.projectId))throw Error('Проверяющего назначает руководитель проекта');if(patch.reviewerId&&!memberOk(s,t.projectId,patch.reviewerId))throw Error('Проверяющий должен участвовать в проекте')}
  const manager=canManage(s,u,t.projectId);if(!manager&&Object.keys(patch).some(k=>!['status','remaining',...(canAssign(s,u,t.projectId)?['assigneeId','reviewerId']:[])].includes(k)))throw Error('Можно изменить только состояние своей работы');

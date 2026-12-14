@@ -1403,9 +1403,16 @@ test('BS-02: sales task boundaries survive all save routes and SQLite reload', a
   invalid.state.tasks.find(row => row.id === task.id).clientId = 'other';
   assert.equal((await call('PUT', '/api/workspace', invalid)).status, 403);
   assert.equal(read(), original);
-  const done = {...task, status: 'Готово', completedAt: require('./models.cjs').M.today()};
+  for (const remaining of [-1, null, '4', false]) {
+    assert.equal((await call('PATCH', route, {remaining})).status, 400);
+    assert.equal(read(), original);
+  }
+  assert.equal((await call('POST', '/api/records', record({...task, remaining: 4, reviewerId: 'anna'}))).status, 403);
+  assert.equal(read(), original);
+  const done = {...task, remaining: 4, status: 'Готово', completedAt: require('./models.cjs').M.today()};
   const saved = await call('POST', '/api/records', record(done));
   assert.equal(saved.status, 200, JSON.stringify(saved.json?.error));
+  assert.equal(JSON.parse(read()).remaining, 4);
   assert.equal(JSON.parse(read()).completedAt, done.completedAt);
   assert.equal((await call('POST', '/api/records', record(done))).status, 409);
 });
