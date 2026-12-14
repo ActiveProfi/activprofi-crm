@@ -73,7 +73,8 @@ function access(state, user, request) {
   const work = admin || (request.presaleId === user.id && M.has(state, user, 'presale.work'));
   const review = admin || (!!request.developerId && request.developerId === user.id && M.has(state, user, 'presale.review'));
   const see = manage || work || review;
-  return {see, manage, work, review, mail: manage || (work && request.mailByPresale !== false), open: !CLOSED.has(request.status)};
+  return {see, manage, work, review, readMail: manage || work,
+    mail: manage || (work && request.mailByPresale !== false), open: !CLOSED.has(request.status)};
 }
 
 function assertSee(state, user, request) {
@@ -115,6 +116,16 @@ function clientEmails(state, client) {
 }
 
 // Карточка клиента для пресейла: без телефонов, сумм, КП и служебных полей базы.
+// ingestMail и outbound.remember также пишут превью переписки в заметки клиента.
+function isMailNote(note, users) {
+  if (/^Почта · .{0,10}: Входящее письмо от /.test(note)) return true;
+  // Проверяем заголовок самой записи, не цитаты внутри заметки.
+  const outgoing = /^(.*?) · \d{4}-\d{2}-\d{2}: (?:Не отправлено|Отправлено) \(почта\) кому /s.exec(note);
+  if (!outgoing) return false;
+  const author = outgoing[1];
+  return !/[:·\r\n]/.test(author) || users?.some(user => user.name === author);
+}
+
 function safeClient(state, client, rights) {
   if (!client) return null;
   const stage = M.stage(state, client);
@@ -129,7 +140,8 @@ function safeClient(state, client, rights) {
     managerComment: maskPhones(client.kpManagerComment || ''),
     project: project?.title || '',
     emails: rights.mail ? clientEmails(state, client) : [],
-    notes: (client.notes || []).slice(0, 12).map(note => maskPhones(note).slice(0, 600)),
+    notes: (client.notes || []).filter(note => rights.readMail || !isMailNote(note, state.users)).slice(0, 12)
+      .map(note => maskPhones(note).slice(0, 600)),
   };
 }
 
@@ -222,7 +234,36 @@ function view(db, state, actor, request, ctx = {}) {
   const used = hoursUsed(request);
   const approved = Number(request.overLimitApproved?.hours) || 0;
   return {
-    ...request,
+    id: request.id,
+    seq: request.seq,
+    clientId: request.clientId,
+    presaleId: request.presaleId,
+    managerId: request.managerId,
+    developerId: request.developerId,
+    status: request.status,
+    createdAt: request.createdAt,
+    updatedAt: request.updatedAt,
+    createdBy: request.createdBy,
+    category: request.category,
+    hourLimit: request.hourLimit,
+    meetingAt: request.meetingAt,
+    recordingConsent: request.recordingConsent,
+    brief: request.brief,
+    mailByPresale: request.mailByPresale,
+    checklist: request.checklist,
+    customQuestions: request.customQuestions,
+    meetingNotes: request.meetingNotes,
+    answers: request.answers,
+    answersDue: request.answersDue,
+    answersReceivedAt: request.answersReceivedAt,
+    questionsReadyAt: request.questionsReadyAt,
+    estimate: request.estimate,
+    timesheet: request.timesheet,
+    overLimitApproved: request.overLimitApproved,
+    aiCheck: request.aiCheck,
+    history: request.history,
+    inbox: rights.readMail ? request.inbox || [] : [],
+    letters: rights.readMail ? request.letters || [] : [],
     meetingLink,
     meetingLinkUnavailable: !!request.meetingLink && !meetingLink,
     number: 'ПС-' + request.seq,

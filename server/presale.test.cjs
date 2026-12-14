@@ -168,6 +168,97 @@ test('checklists follow the regulation: categories, ★ and deadlines in working
   assert.equal(presale.maskPhones('звонить +7 000 000-00-01 или 8(000)0000002, офис 12'), 'звонить ••• скрыт ••• или ••• скрыт •••, офис 12');
 });
 
+test('AE-04: limit applies to the first 12 visible technical notes', () => {
+  const mail = Array.from({length: 12}, (_, i) => 'Почта · 2026-12-14: Входящее письмо от user' + i + '@example.test');
+  const technical = Array.from({length: 13}, (_, i) => 'Требование API ' + i);
+  const client = {notes: [...mail, ...technical]};
+  const state = {pipelines: []};
+  assert.deepEqual(presale.safeClient(state, client, {review: true, readMail: false}).notes, technical.slice(0, 12));
+  assert.deepEqual(presale.safeClient(state, client, {readMail: true}).notes, mail);
+});
+
+test('AE-04: preserve technical notes quoting an outbound notice but hide the notices themselves', () => {
+  const sent = 'Пётр · 2026-12-14: Отправлено (почта) кому anna@example.test';
+  const failed = 'Пётр · 2026-12-14: Не отправлено (почта) кому anna@example.test';
+  const quotes = ['[[at:2026-12-14T10:00]]Елена · 2026-12-14 10:00: Формат ответа API: ' + sent,
+    'Елена · 2026-12-14: Обработать ошибку: ' + failed];
+  const state = {pipelines: [], users: [{name: 'Пётр · CRM'}]};
+  const client = {notes: [sent, quotes[0], failed, quotes[1], sent.replace('Пётр', 'Пётр · CRM')]};
+  assert.deepEqual(presale.safeClient(state, client, {review: true, readMail: false}).notes, quotes.map(presale.maskPhones));
+});
+
+test('AE-04: review keeps technical inputs and hours without mail archives or client mail previews', async () => {
+  const {app, dir} = await boot();
+  try {
+    const sales = await login(app.port, 'elena', 'elena-pass-1');
+    const ps = await login(app.port, 'petr', 'petr-pass-1');
+    const dev = await login(app.port, 'denis', 'denis-pass-1');
+    const admin = await login(app.port, 'admin', 'admin-pass-1');
+    const read = async cookie => (await request(app.port, 'GET', '/api/presale', {cookie})).json.requests;
+    const created = await request(app.port, 'POST', '/api/presale/requests', {cookie: sales, body: {
+      clientId: 'anna', presaleId: 'ps', developerId: 'dev', category: 'bot', hourLimit: 6,
+      brief: 'Bot brief', meetingLink: 'https://telemost.yandex.ru/j/12345678901234'
+    }});
+    const url = '/api/presale/requests/' + created.json.request.id;
+    const patch = async (cookie, body) => {
+      const result = await request(app.port, 'PATCH', url, {cookie, body});
+      assert.equal(result.status, 200, JSON.stringify(result.json));
+      return result.json.request;
+    };
+    const mail = {to: 'anna@example.test', confirmTo: 'anna@example.test', subject: 'private-subject', text: 'private-out'};
+    assert.equal((await request(app.port, 'POST', url + '/mail', {cookie: ps, body: mail})).status, 400);
+    presale.ingestMail(app.db, {from: mail.to, subject: 'private-in [ПС-1]', text: 'private-body', messageId: 'private-id'});
+    const actor = {id: 'ps'};
+    const id = created.json.request.id;
+    await assert.rejects(presale.sendMail(app.db, actor, id, mail, {
+      settings: {configured: true}, send: async () => { throw new Error('private-error'); }
+    }), /private-error/);
+    await presale.sendMail(app.db, actor, id, mail, {settings: {configured: true}, send: async () => {}});
+    await patch(sales, {mailByPresale: false});
+    await patch(ps, {meetingNotes: 'API notes', answers: {g1: 'JSON API'}, answersReceivedAt: '2026-12-11',
+      estimate: {solution: 'Bot', hours: [{work: 'Backend', hours: 8}]}});
+
+    const archive = (await read(ps))[0];
+    assert.equal(archive.rights.readMail, true);
+    assert.equal(archive.rights.mail, false);
+    assert.deepEqual(archive.client.emails, []);
+    assert.deepEqual(archive.letters.map(item => item.status), ['draft', 'error', 'sent']);
+    assert.equal(archive.inbox[0].text, 'private-body');
+    assert.equal(archive.client.notes.length, 5);
+    function checkReview(card) {
+      assert.deepEqual(card.inbox, []);
+      assert.deepEqual(card.letters, []);
+      assert.deepEqual(card.client.emails, []);
+      assert.doesNotMatch(JSON.stringify(card), /private-|anna@example\.test/);
+      assert.deepEqual(card.client.notes, archive.client.notes.slice(-1));
+      assert.equal(card.rights.readMail, false);
+      assert.equal(card.rights.review, true);
+      assert.equal(card.meetingNotes, 'API notes');
+      assert.equal(card.answers.g1, 'JSON API');
+      assert.equal(card.brief, 'Bot brief');
+      assert.equal(card.meetingLink, created.json.request.meetingLink);
+      assert.deepEqual(card.sections, archive.sections);
+    }
+    checkReview((await read(dev))[0]);
+    assert.equal((await request(app.port, 'POST', url + '/mail', {cookie: dev, body: mail})).status, 403);
+    checkReview(await patch(dev, {estimate: {solution: 'API Bot', hours: [{work: 'Backend', hours: 12}]}}));
+    checkReview(await patch(dev, {confirmHours: true}));
+    for (const cookie of [sales, admin, ps]) {
+      const card = (await read(cookie))[0];
+      assert.deepEqual(card.letters, archive.letters);
+      assert.deepEqual(card.inbox, archive.inbox);
+      assert.equal(card.estimate.devConfirmedBy, 'dev');
+      assert.equal(card.estimate.hours[0].hours, 12);
+    }
+    await patch(sales, {developerId: ''});
+    assert.deepEqual(await read(dev), []);
+    assert.equal((await request(app.port, 'PATCH', url, {cookie: dev, body: {confirmHours: true}})).status, 403);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('presale sees only the assigned request, without phones, prices or KP, and works the checklist', async () => {
   const fake = await fakeSmtp();
   const {app, dir} = await boot({smtp: {host: '127.0.0.1', port: String(fake.port), secure: '0', user: '', pass: '', from: 'crm@example.test', fromName: 'АктивПрофи'}});
