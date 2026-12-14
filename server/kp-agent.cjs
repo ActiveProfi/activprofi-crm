@@ -629,26 +629,45 @@ function pageCaller(settings, collected) {
 
 function startJob(db, user, body, cfg = {}, options = {}) {
   sweep();
-  inputs.checkAccess(db, user, body);
+  const {client, project} = inputs.checkAccess(db, user, body);
   runParams(body);
   const settings = agentSettings(cfg);
   if (!settings.apiKey || !settings.folder) throw new HttpError(409, 'Агент КП не настроен: на сервере нет ключа YandexGPT или каталога. Обратитесь к администратору.');
   if (busy.has(user.id)) throw new HttpError(429, 'Агент уже готовит черновик. Дождитесь ответа.');
   const id = 'kpa-' + crypto.randomBytes(8).toString('hex');
-  const job = {id, userId: user.id, clientId: String(body.clientId || ''), status: 'running', startedAt: Date.now()};
+  const job = {id, userId: user.id, clientId: client.id, projectId: project?.id || '', status: 'running', startedAt: Date.now()};
   jobs.set(id, job);
   busy.add(user.id);
-  job.promise = run(db, user, body, cfg, options)
-    .then(result => { job.status = 'done'; job.result = result; })
-    .catch(error => { job.status = 'error'; job.error = error instanceof HttpError ? error.message : 'Внутренняя ошибка агента КП'; job.code = error.status || 500; if (!(error instanceof HttpError)) console.error('[kp-agent] crash', error?.stack || error); })
+  job.promise = run(db, user, {...body, expectedProjectId: job.projectId}, cfg, options)
+    .then(result => {
+      if (jobs.get(id) !== job) return;
+      job.status = 'done';
+      job.result = result;
+    })
+    .catch(error => {
+      if (!(error instanceof HttpError)) console.error('[kp-agent] crash', error?.stack || error);
+      if (jobs.get(id) !== job) return;
+      job.status = 'error';
+      job.error = error instanceof HttpError ? error.message : 'Внутренняя ошибка агента КП';
+      job.code = error.status || 500;
+    })
     .finally(() => busy.delete(user.id));
   return job;
 }
 
-function jobFor(user, id) {
+function jobFor(db, user, id) {
   sweep();
   const job = jobs.get(String(id || ''));
-  if (!job || job.userId !== user.id) throw new HttpError(404, 'Задача агента не найдена. Запустите ещё раз.');
+  const missing = () => new HttpError(404, 'Задача агента не найдена. Запустите ещё раз.');
+  if (!job || job.userId !== user.id) throw missing();
+  try {
+    // Задача только по сделке остаётся доступной при появлении проекта.
+    inputs.checkAccess(db, user, {clientId: job.clientId, expectedProjectId: job.projectId || undefined});
+  } catch (error) {
+    if (!(error instanceof HttpError) || ![403, 409].includes(error.status)) throw error;
+    jobs.delete(job.id);
+    throw missing();
+  }
   if (job.status === 'running') return {status: 'running', jobId: job.id, seconds: Math.round((Date.now() - job.startedAt) / 1000)};
   if (job.status === 'error') return {status: 'error', jobId: job.id, error: job.error, code: job.code};
   return {status: 'done', jobId: job.id, result: job.result};

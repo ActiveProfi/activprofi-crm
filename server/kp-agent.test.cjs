@@ -109,7 +109,7 @@ function mockFetch(answers, calls, pageCalls = []) {
       return {ok: true, status: 200, text: async () => JSON.stringify({result: {alternatives: [{message: {role: 'assistant', text: JSON.stringify(answer)}, status: 'ALTERNATIVE_STATUS_FINAL'}], usage: {inputTextTokens: '9000', completionTokens: '1500'}, modelVersion: 'test'}})};
     }
     calls.push({url, init, body: parsedBody});
-    const next = answers.shift();
+    const next = await answers.shift();
     if (next instanceof Error) throw next;
     if (next && next.status) return {ok: false, status: next.status, text: async () => next.text || ''};
     return {ok: true, status: 200, text: async () => JSON.stringify({result: {alternatives: [{message: {role: 'assistant', text: typeof next === 'string' ? next : JSON.stringify(next)}, status: 'ALTERNATIVE_STATUS_FINAL'}], usage: {inputTextTokens: '20000', completionTokens: '900'}, modelVersion: 'test'}})};
@@ -346,6 +346,98 @@ async function boot(answers, calls, pageCalls = []) {
   });
   return app;
 }
+
+test('TC-06: выдача готового КП учитывает текущие права и исходный проект', async t => {
+  const app = await boot(Array.from({length: 6}, () => modelAnswer()), []);
+  t.after(() => app.close());
+  const cookie = await login(app.port, 'elena', 'demo-pass-1');
+  const admin = await login(app.port, 'admin', 'admin-pass-1');
+  const read = (job, who = cookie) => request(app.port, 'GET', '/api/kp/agent/' + job.id, {cookie: who});
+  const change = fn => command(app.db, {id: 'admin'}, s => fn(
+    s.clients.find(c => c.id === '4'), s.projects.find(p => p.id === '1'), s.users.find(u => u.login === 'elena')
+  ));
+  async function ready(clientId) {
+    const response = await request(app.port, 'POST', '/api/kp/agent', {cookie, body: {clientId}});
+    assert.equal(response.status, 202);
+    const job = agent._jobs.get(response.json.jobId);
+    await job.promise;
+    assert.equal(job.status, 'done');
+    return job;
+  }
+  const deal = await ready('4');
+  const project = await ready('1');
+  assert.equal((await read(deal, admin)).status, 404);
+  change(c => { c.ownerId = 'admin'; });
+  assert.equal((await read(deal)).status, 404);
+  change((c, p, u) => { c.ownerId = u.id; p.members = p.members.filter(id => id !== u.id); });
+  assert.equal((await read(deal)).status, 404);
+  assert.equal((await read(project)).status, 404);
+  const standalone = await ready('1');
+  change((c, p, u) => { p.members.push(u.id); });
+  assert.deepEqual((await read(standalone)).json.result, (await read(standalone)).json.result);
+  assert.equal((await read(standalone)).json.status, 'done');
+  assert.equal((await read(project)).status, 404);
+  const expired = await ready('4');
+  expired.startedAt -= 16 * 60 * 1000;
+  assert.equal((await read(expired)).status, 404);
+  change((c, p, u) => { u.role = 'pm'; });
+  assert.equal((await read(standalone)).status, 404);
+});
+
+test('TC-06: ошибка доступна только при сохранении прав, поздняя ошибка не записывается', async t => {
+  const gate = Promise.withResolvers();
+  const app = await boot([{status: 401}, gate.promise], []);
+  t.after(() => app.close());
+  const cookie = await login(app.port, 'elena', 'demo-pass-1');
+  const start = async () => {
+    const r = await request(app.port, 'POST', '/api/kp/agent', {cookie, body: {clientId: '4'}});
+    assert.equal(r.status, 202);
+    return agent._jobs.get(r.json.jobId);
+  };
+  const read = job => request(app.port, 'GET', '/api/kp/agent/' + job.id, {cookie});
+  const failed = await start();
+  await failed.promise;
+  assert.equal((await read(failed)).json.status, 'error');
+  const pending = await start();
+  try {
+    command(app.db, {id: 'admin'}, s => { s.clients.find(c => c.id === '4').ownerId = 'admin'; });
+    for (const job of [failed, pending]) {
+      const response = await read(job);
+      assert.equal(response.status, 404);
+      assert.deepEqual(response.json, (await read({id: 'missing'})).json);
+    }
+  } finally {
+    gate.resolve({status: 401});
+    await pending.promise;
+  }
+  assert.equal(pending.error, undefined);
+  assert.equal(agent._jobs.has(pending.id), false);
+});
+
+test('TC-06: отзыв во время генерации не снимает busy и не возвращает поздний ответ', async t => {
+  const gate = Promise.withResolvers();
+  const answers = [gate.promise, modelAnswer()];
+  const app = await boot(answers, []);
+  t.after(() => app.close());
+  const cookie = await login(app.port, 'elena', 'demo-pass-1');
+  const start = () => request(app.port, 'POST', '/api/kp/agent', {cookie, body: {clientId: '4'}});
+  const job = agent._jobs.get((await start()).json.jobId);
+  const read = () => request(app.port, 'GET', '/api/kp/agent/' + job.id, {cookie});
+  const transfer = id => command(app.db, {id: 'admin'}, s => { s.clients.find(c => c.id === '4').ownerId = id; });
+  try {
+    assert.equal((await read()).json.status, 'running');
+    transfer('admin');
+    assert.equal((await read()).status, 404);
+    transfer(job.userId);
+    assert.equal((await start()).status, 429);
+  } finally {
+    gate.resolve(modelAnswer());
+    await job.promise;
+  }
+  assert.equal(job.result, undefined);
+  assert.equal((await read()).status, 404);
+  assert.equal((await runAgent(app.port, cookie, {clientId: '4'})).status, 'done');
+});
 
 async function runAgent(port, cookie, body) {
   const started = await request(port, 'POST', '/api/kp/agent', {cookie, body});

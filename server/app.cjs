@@ -810,7 +810,7 @@ async function route(req, res, db, cfg) {
   const kpAgentJob = pathname.match(/^\/api\/kp\/agent\/([^/]+)$/);
   if (kpAgentJob && method === 'GET') {
     const session = requireUser(db, req);
-    return send(res, 200, kpAgent.jobFor(session.user, decodeURIComponent(kpAgentJob[1])));
+    return send(res, 200, kpAgent.jobFor(db, session.user, decodeURIComponent(kpAgentJob[1])));
   }
   const kpFile = pathname.match(/^\/api\/kp\/files\/([^/]+)$/);
   if (kpFile && method === 'GET') {
