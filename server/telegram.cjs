@@ -305,7 +305,7 @@ function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false, c
       const project = link?.scope === 'project' ? projects.find(item => item.id === link.project_id) : null;
       const client = link?.scope === 'client' ? (snapshot.clients || []).find(item => item.id === link.project_id) : null;
       const visible = link?.scope === 'team' || (project ? M.canProject(snapshot, user, project.id) : false) || (client ? seeClient(user, client.id) : false);
-      if (!visible && !discover) return null;
+      if (!visible && (link || !discover)) return null;
       return {
         chatId: chat.chat_id,
         title: chat.title,
@@ -383,22 +383,27 @@ function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false, c
     return status(user);
   }
 
-  function linkChat(user, chatId, scope, projectId = '') {
+  function linkChat(user, chatId, scope, projectId = '', body = {}) {
     const id = String(chatId || '');
-    const chat = chatById(id);
-    if (!chat) throw new HttpError(404, 'Группа ещё не видна боту');
-    if (scope !== 'team' && scope !== 'project') throw new HttpError(400, 'Выберите командный чат или проект');
-    if (scope === 'project' && !projectId) throw new HttpError(400, 'Выберите проект');
-    if (!canLink(user, scope, projectId)) throw new HttpError(403, 'Привязать группу может админ или руководитель этого проекта');
-    if (scope === 'project' && !M.project(state(), projectId)) throw new HttpError(404, 'Проект не найден');
-    db.run('DELETE FROM telegram_links WHERE chat_id = ?', id);
-    db.run('INSERT INTO telegram_links (scope, project_id, chat_id) VALUES (?, ?, ?) ON CONFLICT(scope, project_id) DO UPDATE SET chat_id = excluded.chat_id', scope, scope === 'team' ? '' : projectId, id);
+    db.transaction(() => {
+      const snapshot = state();
+      const actor = snapshot.users.find(u => u.id === user.id && u.active !== false);
+      if (!actor) throw new HttpError(401, 'Нужно войти');
+      const chat = chatById(id);
+      if (!chat) throw new HttpError(404, 'Группа ещё не видна боту');
+      if (scope !== 'team' && scope !== 'project') throw new HttpError(400, 'Выберите командный чат или проект');
+      if (scope === 'project' && !projectId) throw new HttpError(400, 'Выберите проект');
+      if (!canLink(actor, scope, projectId)) throw new HttpError(403, 'Привязать группу может админ или руководитель этого проекта');
+      if (scope === 'project' && !M.project(snapshot, projectId)) throw new HttpError(404, 'Проект не найден');
+      require('./tg-group.cjs').assignGroup(db, snapshot, actor, id, scope, scope === 'team' ? '' : projectId, body);
+    });
     return visibleChats(user);
   }
 
   function unlinkChat(user, chatId) {
     const id = String(chatId || '');
-    const link = db.get('SELECT scope, project_id FROM telegram_links WHERE chat_id = ?', id);
+    const link = require('./tg-group.cjs').linkOf(db, id);
+    if (link?.scope === 'ambiguous') throw new HttpError(409, 'Неоднозначная привязка группы');
     if (!link) return visibleChats(user);
     if (!canLink(user, link.scope, link.project_id)) throw new HttpError(403, 'Отвязать группу может админ или руководитель этого проекта');
     db.run('DELETE FROM telegram_links WHERE chat_id = ?', id);

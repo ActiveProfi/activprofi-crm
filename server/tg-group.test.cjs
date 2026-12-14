@@ -101,9 +101,11 @@ test('connect window: check, connect by id or from list, conflict with another p
     const conflict = await request(app.port, 'POST', '/api/projects/pg2/client-chat/group/connect', {cookie: admin, body: {chatId: '-1001111111111'}});
     assert.equal(conflict.status, 409);
     assert.match(conflict.json.error, /уже подключена: проект «тест/);
-    const moved = await request(app.port, 'POST', '/api/projects/pg2/client-chat/group/connect', {cookie: admin, body: {chatId: '-1001111111111', replace: true}});
+    const moved = await request(app.port, 'POST', '/api/projects/pg2/client-chat/group/connect', {cookie: admin, body: {chatId: '-1001111111111', replace: true, expected: conflict.json.groupConfirmation}});
     assert.equal(moved.status, 200);
-    const back = await request(app.port, 'POST', base + '/connect', {cookie: admin, body: {chatId: '-1001111111111', replace: true}});
+    const reverse = await request(app.port, 'POST', base + '/connect', {cookie: admin, body: {chatId: '-1001111111111', replace: true}});
+    assert.equal(reverse.status, 409);
+    const back = await request(app.port, 'POST', base + '/connect', {cookie: admin, body: {chatId: '-1001111111111', replace: true, expected: reverse.json.groupConfirmation}});
     assert.equal(back.status, 200);
 
     // список виденных групп

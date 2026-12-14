@@ -12,6 +12,10 @@ async function telegramApi(path, options = {}) {
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   const data = await response.json().catch(() => ({}));
+  if (response.status === 409 && data.groupConfirmation && !options.body?.expected) {
+    if (!confirm(data.error)) return null;
+    return telegramApi(path, {...options, body: {...options.body, replace: true, expected: data.groupConfirmation}});
+  }
   if (!response.ok) throw Error(data.error || 'Не удалось обратиться к Telegram');
   return data;
 }
@@ -227,8 +231,8 @@ async function fillProjectTelegram() {
 
 async function telegramAssign(chatId, target) {
   if (!target) throw Error('Выберите, куда отнести группу');
-  if (target === 'team') await telegramApi('/api/telegram/link', {method: 'POST', body: {chatId, scope: 'team'}});
-  else await telegramApi('/api/telegram/link', {method: 'POST', body: {chatId, scope: 'project', projectId: target}});
+  const body = target === 'team' ? {chatId, scope: 'team'} : {chatId, scope: 'project', projectId: target};
+  if (!await telegramApi('/api/telegram/link', {method: 'POST', body})) return;
   telegramRelinkId = '';
   toast(target === 'team' ? 'Группа стала командным чатом' : 'Группа привязана к проекту');
   render();
@@ -244,7 +248,8 @@ async function telegramAction(button) {
     return;
   }
   if (kind === 'project') {
-    await telegramApi('/api/telegram/link', {method: 'POST', body: {chatId: id, scope: 'project', projectId: button.dataset.project}});
+    const body = {chatId: id, scope: 'project', projectId: button.dataset.project};
+    if (!await telegramApi('/api/telegram/link', {method: 'POST', body})) return;
     toast('Группа подключена к проекту');
     render();
     return;

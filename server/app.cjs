@@ -689,7 +689,7 @@ async function route(req, res, db, cfg) {
     if (pathname === '/api/telegram/token' && method === 'DELETE') return send(res, 200, bot.setToken(session.user, ''));
     if (pathname === '/api/telegram/link' && method === 'POST') {
       const body = await readJson(req, 16 * 1024);
-      return send(res, 200, {chats: bot.linkChat(session.user, body.chatId, body.scope, body.projectId)});
+      return send(res, 200, {chats: bot.linkChat(session.user, body.chatId, body.scope, body.projectId, body)});
     }
     if (pathname === '/api/telegram/unlink' && method === 'POST') {
       const body = await readJson(req, 16 * 1024);
@@ -1007,7 +1007,7 @@ function handler(db, cfg, req, res) {
     const wrapped = error instanceof HttpError ? error : domainError(error);
     const status = wrapped.status || 500;
     if (status >= 500) console.error(error);
-    if (!res.headersSent) send(res, status, {error: status >= 500 ? 'Внутренняя ошибка сервера' : wrapped.message});
+    if (!res.headersSent) send(res, status, {groupConfirmation: wrapped.groupConfirmation, error: status >= 500 ? 'Внутренняя ошибка сервера' : wrapped.message});
   });
 }
 

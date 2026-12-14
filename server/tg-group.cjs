@@ -55,8 +55,46 @@ async function tgCall(bot, method, body) {
   return data.result;
 }
 
+const {M} = require('./models.cjs');
+
 function linkOf(db, chatId) {
-  return db.get('SELECT scope, project_id FROM telegram_links WHERE chat_id = ?', String(chatId)) || null;
+  const rows = db.all('SELECT scope, project_id FROM telegram_links WHERE chat_id = ?', String(chatId));
+  return rows.length > 1 ? {scope: 'ambiguous'} : rows[0] || null;
+}
+
+function canMove(state, actor, link) {
+  if (!link) return true;
+  if (link.scope === 'team') return !link.project_id && actor.role === 'admin';
+  if (link.scope === 'client') return actor.role === 'admin' && state.clients.some(c => c.id === link.project_id);
+  return link.scope === 'project' && M.project(state, link.project_id) &&
+    (actor.role === 'admin' || M.canManage(state, actor, link.project_id));
+}
+
+function sourceLink(db, state, actor, id) {
+  const link = linkOf(db, id);
+  if (!canMove(state, actor, link)) throw new HttpError(403, 'Группа недоступна для подключения');
+  return link;
+}
+
+// Both callers hold BEGIN IMMEDIATE and reload the actor before assigning.
+function assignGroup(db, state, actor, id, scope, projectId, body) {
+  const source = sourceLink(db, state, actor, id);
+  const target = db.get('SELECT chat_id FROM telegram_links WHERE scope = ? AND project_id = ?', scope, projectId);
+  if (target?.chat_id === id) return;
+  if (target) sourceLink(db, state, actor, target.chat_id);
+  const expected = JSON.stringify([id, source?.scope, source?.project_id, scope, projectId, target?.chat_id]);
+  if (body?.expected !== undefined && body.expected !== expected) {
+    throw new HttpError(409, 'Привязка изменилась. Обновите список групп.');
+  }
+  if ((source || target) && !(body?.replace === true && body.expected === expected)) {
+    const from = source ? 'Группа уже подключена: ' + linkLabel(state, source).title + '. ' : '';
+    const swap = target ? 'Текущая группа «' + (db.get('SELECT title FROM telegram_chats WHERE chat_id = ?', target.chat_id)?.title || target.chat_id) + '» будет отключена. ' : '';
+    const error = new HttpError(409, from + swap + 'Подключить группу вместе с историей и вложениями?');
+    error.groupConfirmation = expected;
+    throw error;
+  }
+  if (source) db.run('DELETE FROM telegram_links WHERE chat_id = ?', id);
+  db.run('INSERT INTO telegram_links (scope, project_id, chat_id) VALUES (?, ?, ?) ON CONFLICT(scope, project_id) DO UPDATE SET chat_id = excluded.chat_id', scope, projectId, id);
 }
 
 function linkLabel(state, link) {
@@ -108,12 +146,14 @@ function rememberChat(db, info) {
   );
 }
 
-function recentGroups(db, state, projectId) {
+function recentGroups(db, state, projectId, actor) {
   const rows = db.all(`SELECT c.chat_id, c.title, c.username, c.chat_type, c.updated_at,
       (SELECT MAX(sent_at) FROM telegram_messages m WHERE m.chat_id = c.chat_id) AS last_message
     FROM telegram_chats c WHERE c.chat_type IN ('group', 'supergroup')`);
   return rows.map(row => {
-    const link = linkLabel(state, linkOf(db, row.chat_id));
+    const source = linkOf(db, row.chat_id);
+    if (!canMove(state, actor, source)) return null;
+    const link = linkLabel(state, source);
     return {
       chatId: row.chat_id,
       title: row.title || 'Группа',
@@ -122,10 +162,10 @@ function recentGroups(db, state, projectId) {
       link,
       thisProject: Boolean(link && link.scope === 'project' && link.projectId === projectId),
     };
-  }).sort((a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen))).slice(0, 20);
+  }).filter(Boolean).sort((a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen))).slice(0, 20);
 }
 
-module.exports = {CHANNELS, parseGroupInput, tgCall, inspect, rememberChat, linkOf, linkLabel, recentGroups};
+module.exports = {CHANNELS, parseGroupInput, tgCall, inspect, rememberChat, linkOf, linkLabel, recentGroups, assignGroup};
 
 function requireBot(bot) {
   if (!bot) throw new HttpError(500, 'Telegram не запущен');
@@ -142,8 +182,8 @@ function createGroupConnect({db, projectChat}) {
   }
 
   function overview(user, projectId, bot) {
-    const {state, project} = access(user, projectId, false);
-    const rights = projectChat.clientRights(state, user, project);
+    const {state, actor, project} = access(user, projectId, false);
+    const rights = projectChat.clientRights(state, actor, project);
     const own = db.get("SELECT chat_id FROM telegram_links WHERE scope = 'project' AND project_id = ?", project.id);
     const connected = own ? {chatId: own.chat_id, title: db.get('SELECT title FROM telegram_chats WHERE chat_id = ?', own.chat_id)?.title || 'Группа'} : null;
     const canList = rights.link;
@@ -152,7 +192,7 @@ function createGroupConnect({db, projectChat}) {
       canLink: rights.link,
       botConnected: Boolean(bot && bot.connected()),
       connected,
-      recent: canList ? recentGroups(db, state, project.id) : [],
+      recent: canList ? recentGroups(db, state, project.id, actor) : [],
     };
   }
 
@@ -166,27 +206,24 @@ function createGroupConnect({db, projectChat}) {
   }
 
   async function check(user, projectId, body, bot) {
-    const {state, project} = access(user, projectId, true);
+    access(user, projectId, true);
     const info = await resolve(bot, body);
+    const {state, actor, project} = access(user, projectId, true);
+    const link = linkLabel(state, sourceLink(db, state, actor, info.chatId));
     rememberChat(db, info);
-    const link = linkLabel(state, linkOf(db, info.chatId));
     return {...info, link, linkedHere: Boolean(link && link.scope === 'project' && link.projectId === project.id)};
   }
 
   async function connect(user, projectId, body, bot) {
-    const {state, actor, project} = access(user, projectId, true);
+    access(user, projectId, true);
     const info = await resolve(bot, body);
-    if (!info.bot.inGroup) throw new HttpError(400, 'Бот ' + (info.bot.username || '') + ' не состоит в группе «' + info.title + '». Добавьте его в группу и повторите.');
-    const link = linkOf(db, info.chatId);
-    if (link && !(link.scope === 'project' && link.project_id === project.id) && !body?.replace) {
-      const label = linkLabel(state, link);
-      throw new HttpError(409, 'Эта группа уже подключена: ' + label.title + '. Одна группа — одно место. Чтобы перенести её в этот проект, нажмите «Перенести сюда».');
-    }
-    rememberChat(db, info);
-    db.transaction(() => {
-      db.run("DELETE FROM telegram_links WHERE scope = 'project' AND project_id = ?", project.id);
-      db.run('DELETE FROM telegram_links WHERE chat_id = ?', info.chatId);
-      db.run("INSERT INTO telegram_links (scope, project_id, chat_id) VALUES ('project', ?, ?)", project.id, info.chatId);
+    const {actor, project} = db.transaction(() => {
+      const current = access(user, projectId, true);
+      sourceLink(db, current.state, current.actor, info.chatId);
+      if (!info.bot.inGroup) throw new HttpError(400, 'Бот ' + (info.bot.username || '') + ' не состоит в группе «' + info.title + '». Добавьте его в группу и повторите.');
+      rememberChat(db, info);
+      assignGroup(db, current.state, current.actor, info.chatId, 'project', current.project.id, body);
+      return current;
     });
     return {ok: true, group: {chatId: info.chatId, title: info.title}, bot: info.bot, chat: projectChat.clientChat(db, actor, project.id, {telegram: bot})};
   }

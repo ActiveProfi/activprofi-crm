@@ -10,6 +10,10 @@ async function pcApi(path, options = {}) {
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   const data = await response.json().catch(() => ({}));
+  if (response.status === 409 && data.groupConfirmation && !options.body?.expected) {
+    if (!confirm(data.error)) return null;
+    return pcApi(path, {...options, body: {...options.body, replace: true, expected: data.groupConfirmation}});
+  }
   if (!response.ok) throw Error(data.error || 'Не удалось выполнить действие');
   return data;
 }
@@ -505,7 +509,8 @@ async function pcGroupAction(kind, id) {
   if (kind === 'connect' || kind === 'replace') {
     const ref = pcGroupUi.check?.chatId || pcGroupUi.input;
     try {
-      const result = await pcApi(pcBase() + '/client-chat/group/connect', {method: 'POST', body: {chatId: ref, replace: kind === 'replace'}});
+      const result = await pcApi(pcBase() + '/client-chat/group/connect', {method: 'POST', body: {chatId: ref}});
+      if (!result) return;
       pcGroupUi.notice = 'Группа «' + result.group.title + '» подключена к проекту.';
       pcGroupUi.check = null;
       pcGroupUi.input = '';

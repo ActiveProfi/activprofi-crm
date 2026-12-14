@@ -144,6 +144,88 @@ async function logins(port) {
   return out;
 }
 
+test('A-03: both Telegram routes protect links, history, files and stale confirmations', async () => {
+  const {app, dir} = await boot();
+  const db = openDatabase(path.join(dir, 'crm.sqlite'));
+  try {
+    const c = await logins(app.port);
+    const bot = app.telegram;
+    const chatId = '-100771';
+    const base = '/api/projects/p1/client-chat/group';
+    const legacy = '/api/telegram/link';
+    const post = (cookie, url, extra = {}) => request(app.port, 'POST', url, {
+      cookie, body: {chatId, scope: 'project', projectId: 'p1', ...extra},
+    });
+    const links = () => db.all('SELECT * FROM telegram_links ORDER BY scope, project_id');
+    bot.memory.chats = [771, 772, 773].map(n => ({id: -100000 - n, type: 'supergroup', title: 'Group ' + n}));
+    bot.memory.members = {};
+    for (const group of bot.memory.chats) {
+      bot.memory.members[group.id] = 'administrator';
+      bot.applyUpdate({update_id: -group.id, message: {chat: group, message_id: 1, date: 1700000000,
+        from: {id: 42, first_name: 'Test'}, caption: 'history', photo: [{file_id: 'photo'}]}});
+    }
+    assert.equal((await post(c.pm, legacy, {projectId: 'p2'})).status, 200);
+    assert.equal((await post(c.lead, legacy, {chatId: '-100772'})).status, 200);
+    const before = links();
+    for (const url of [base + '/check', base + '/connect', legacy]) {
+      const denied = await post(c.lead, url, {replace: true});
+      assert.equal(denied.status, 403, url);
+      assert.doesNotMatch(JSON.stringify(denied.json), /Group 771|Чужой проект|groupConfirmation/);
+    }
+    for (const url of [base, '/api/telegram']) {
+      const list = await request(app.port, 'GET', url, {cookie: c.lead});
+      assert.equal(list.status, 200);
+      assert.doesNotMatch(JSON.stringify(list.json), /-100771|Group 771/);
+    }
+    assert.deepEqual(links(), before);
+    const file = db.get('SELECT id FROM telegram_messages WHERE chat_id = ?', chatId).id;
+    const get = (cookie, url) => request(app.port, 'GET', url, {cookie});
+    const urls = ['/api/telegram/files/' + file, '/api/telegram/messages?chatId=' + chatId];
+    for (const url of urls) assert.equal((await get(c.dev, url)).status, 403);
+    bot.markRead({id: 'pm', role: 'pm'}, chatId);
+    const data = () => [db.all('SELECT * FROM telegram_messages'), db.all('SELECT * FROM telegram_reads')];
+    const saved = data();
+    const confirmMove = async (cookie, url, extra = {}) => {
+      const r = await post(cookie, url, extra);
+      assert.equal(r.status, 409);
+      assert.ok(r.json.groupConfirmation);
+      return {...extra, replace: true, expected: r.json.groupConfirmation};
+    };
+    const stale = await confirmMove(c.pm, legacy);
+    const swap = await confirmMove(c.lead, base + '/connect', {chatId: '-100773'});
+    assert.equal((await post(c.lead, base + '/connect', swap)).status, 200);
+    const changed = links();
+    assert.equal((await post(c.pm, legacy, stale)).status, 409);
+    assert.deepEqual(links(), changed);
+    const move = await confirmMove(c.pm, legacy);
+    db.run("CREATE TRIGGER fail_move BEFORE UPDATE ON telegram_links BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
+    assert.throws(() => bot.linkChat({id: 'pm'}, chatId, 'project', 'p1', move), /test rollback/);
+    assert.deepEqual(links(), changed);
+    db.run('DROP TRIGGER fail_move');
+    const repeats = await Promise.all([post(c.pm, legacy, move), post(c.pm, base + '/connect', move)]);
+    assert.deepEqual(repeats.map(r => r.status), [200, 200]);
+    assert.deepEqual(links().map(r => [r.project_id, r.chat_id]), [['p1', chatId]]);
+    assert.deepEqual(data(), saved);
+    for (const url of urls) assert.equal((await get(c.dev, url)).status, 200);
+    for (const [scope, id] of [['team', ''], ['client', 'anna']]) {
+      db.run('UPDATE telegram_links SET scope = ?, project_id = ?', scope, id);
+      for (const url of [legacy, base + '/connect']) assert.equal((await post(c.pm, url)).status, 403);
+      const adminMove = await confirmMove(c.admin, base + '/connect');
+      assert.equal((await post(c.admin, base + '/connect', adminMove)).status, 200);
+    }
+    db.run("INSERT INTO telegram_links VALUES ('team', '', ?)", chatId);
+    const ambiguous = links();
+    assert.equal((await post(c.admin, legacy)).status, 403);
+    assert.equal((await post(c.admin, base + '/connect')).status, 403);
+    assert.equal((await post(c.admin, '/api/telegram/unlink')).status, 409);
+    assert.deepEqual(links(), ambiguous);
+  } finally {
+    db.close();
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('migration 011 creates the project chat tables once', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-project-chat-mig-'));
   const db = openDatabase(path.join(dir, 'crm.sqlite'));
