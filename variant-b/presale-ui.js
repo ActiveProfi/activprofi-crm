@@ -156,14 +156,14 @@ function presaleDetail(r, data) {
 function presaleRequestTab(r) {
   const c = r.client || {};
   const consent = {yes: 'Клиент согласен на запись', no: 'Клиент отказался от записи: список вопросов готовим по ходу беседы', unknown: 'Согласие на запись ещё не получено'}[r.recordingConsent] || '';
-  const meetings = (r.meetings || []).map(item => `<li>${esc(item.provider)} · ${esc(item.title)}${item.at ? ' · ' + esc(psWhen(item.at)) : ''}${item.link ? ` · <a href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">подключиться ↗</a>` : ''}${item.summary ? `<p class="muted">${psText(item.summary)}</p>` : ''}</li>`).join('');
+  const meetings = (r.meetings || []).map(item => `<li>${esc(item.provider)} · ${esc(item.title)}${item.at ? ' · ' + esc(psWhen(item.at)) : ''}${item.link ? ` · <a href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">подключиться ↗</a>` : item.linkUnavailable ? ' · Ссылка недоступна' : ''}${item.summary ? `<p class="muted">${psText(item.summary)}</p>` : ''}</li>`).join('');
   const notes = (c.notes || []).map(note => `<li>${esc(note)}</li>`).join('');
   const status = r.rights.manage || r.rights.work ? `<form class="ps-inline" data-ps-form="status"><label class="field">Статус заявки<select name="status">${Object.entries(presaleData.statuses).filter(([key]) => r.rights.manage || !['accepted', 'cancelled'].includes(key) || key === r.status).map(([key, label]) => option(key, label, r.status)).join('')}</select></label><button class="btn" type="submit">Сохранить статус</button></form>` : '';
   const history = (r.history || []).slice(-12).reverse().map(item => `<li>${esc(psWhen(item.at))} · ${esc(item.text)}</li>`).join('');
   return `<div class="ps-grid"><div><h3>Заявка от менеджера</h3><p>${r.brief ? psText(r.brief) : '<span class="muted">Менеджер не добавил описание.</span>'}</p>
   <p><strong>Категория:</strong> ${esc(r.categoryName)}. <strong>Лимит часов:</strong> ${esc(r.hourLimit)} ч. <strong>Срок оценки:</strong> ${esc(r.estimateDays)} рабочих дня со дня, следующего за получением ответов.</p>
   <p><strong>Запись встречи:</strong> ${esc(consent)}.</p>${status}
-  <h3>Встречи</h3>${r.meetingLink ? `<p>Телемост: <a href="${esc(r.meetingLink)}" target="_blank" rel="noopener noreferrer">${esc(r.meetingLink)}</a></p>` : '<p class="muted">Ссылки на встречу пока нет. Её добавляет менеджер.</p>'}${meetings ? `<ul class="ps-ul">${meetings}</ul>` : ''}
+  <h3>Встречи</h3>${r.meetingLink ? `<p>Телемост: <a href="${esc(r.meetingLink)}" target="_blank" rel="noopener noreferrer">${esc(r.meetingLink)}</a></p>` : r.meetingLinkUnavailable ? '<p class="muted">Ссылка недоступна</p>' : '<p class="muted">Ссылки на встречу пока нет. Её добавляет менеджер.</p>'}${meetings ? `<ul class="ps-ul">${meetings}</ul>` : ''}
   <div class="ps-rules"><strong>Правила пресейла</strong><ul><li>Встречу ведёт менеджер. Пресейл слушает и в конце задаёт главные вопросы (★).</li><li>Не продаём, не обсуждаем цену и скидки, не обещаем сроки.</li><li>Записи и расшифровки не копируем, не скачиваем и не пересылаем. Свою запись не ведём.</li><li>Клиенту пишем только по поручению менеджера.</li></ul></div></div>
   <div><h3>Карточка клиента</h3><p><strong>${esc(c.name || '')}</strong>${c.company ? ' · ' + esc(c.company) : ''}</p><p class="muted">${[c.stage && 'Этап: ' + c.stage, c.source && 'Источник: ' + c.source, c.project && 'Проект: ' + c.project].filter(Boolean).map(esc).join(' · ')}</p>
   ${c.task ? `<p><strong>Задача клиента:</strong> ${psText(c.task)}</p>` : ''}${c.managerComment ? `<p><strong>Комментарий менеджера:</strong> ${psText(c.managerComment)}</p>` : ''}
@@ -299,8 +299,13 @@ function presaleCreateForm(edit) {
     area('Что известно и что важно для пресейла', 'brief', r?.brief || '') +
     `<label class="member-choice"><input type="checkbox" name="mailByPresale" ${!r || r.mailByPresale !== false ? 'checked' : ''}> Пресейл может сам отправить клиенту письмо с вопросами из CRM (поручение менеджера)</label>` +
     `<p class="hint">Заявку ставим не позднее чем за один рабочий день до встречи. В приглашении клиенту: «Встреча будет записана с вашего согласия; запись используется только для подготовки решения».</p>`;
+  const initialLink = r?.meetingLink || '';
   modal(edit ? 'Изменить заявку ' + r.number : 'Новая заявка пресейлу', body, edit ? 'Сохранить' : 'Поставить заявку', async fd => {
     const input = {presaleId: fd.get('presaleId'), category: fd.get('category'), hourLimit: Number(fd.get('hourLimit')), meetingAt: fd.get('meetingAt') || '', meetingLink: fd.get('meetingLink') || '', recordingConsent: fd.get('recordingConsent'), developerId: fd.get('developerId') || '', brief: fd.get('brief') || '', mailByPresale: fd.has('mailByPresale')};
+    if (edit && (input.meetingLink === initialLink ||
+        Communications.sameMeetingUrl('telemost', initialLink, input.meetingLink))) {
+      delete input.meetingLink;
+    }
     if (edit) await presalePatch(input);
     else {
       const result = await presaleApi('/api/presale/requests', {method: 'POST', body: {...input, clientId: fd.get('clientId')}});

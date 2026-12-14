@@ -2,7 +2,7 @@
 // Регламент пресейла (ред. 1 от 07.12.2026). Заявки хранятся в своей таблице, а не в общем снимке CRM:
 // пресейл видит только назначенные ему заявки и урезанную карточку клиента, без телефонов, цен и КП.
 const crypto = require('node:crypto');
-const {M} = require('./models.cjs');
+const {M, Communications} = require('./models.cjs');
 const store = require('./store.cjs');
 const {HttpError} = require('./errors.cjs');
 const notify = require('./notify.cjs');
@@ -26,7 +26,7 @@ const CLOSED = new Set(['accepted', 'cancelled']);
 const HOUR_KINDS = {prep: 'Подготовка к встрече', meeting: 'Встреча', questions: 'Список вопросов', estimate: 'Подготовка оценки'};
 const MARKS = new Set(['open', 'known', 'answered', 'na']);
 const ESTIMATE_TEXT = ['solution', 'scope', 'exclusions', 'deadlines', 'risks', 'assumptions', 'openQuestions'];
-const TELEMOST_HOSTS = ['telemost.yandex.ru', 'telemost.yandex.com', 'telemost.360.yandex.ru'];
+
 
 const clip = (value, max) => String(value ?? '').trim().slice(0, max);
 const now = () => new Date().toISOString();
@@ -210,13 +210,21 @@ function telegramOf(db, clientId) {
 function view(db, state, actor, request, ctx = {}) {
   const rights = access(state, actor, request);
   const client = (state.clients || []).find(item => item.id === request.clientId);
+  const meetingLink = Communications.meetingUrl('telemost', request.meetingLink)?.href || '';
   const meetings = (state.communications || []).filter(item => item.kind === 'meeting' && item.entityType === 'client' && item.entityId === request.clientId)
-    .map(item => ({title: item.title || 'Встреча', provider: item.provider === 'telemost' ? 'Яндекс Телемост' : item.provider === 'zoom' ? 'Zoom' : 'Встреча', link: item.link || '', at: item.createdAt || '', summary: clip(item.summary || '', 4000)}));
+    .map(item => {
+      const link = Communications.meetingUrl(item.provider, item.link)?.href || '';
+      const provider = link ? (item.provider === 'zoom' ? 'Zoom' : 'Яндекс Телемост') : 'Встреча';
+      return {title: item.title || 'Встреча', provider, link, linkUnavailable: !!item.link && !link,
+        at: item.createdAt || '', summary: clip(item.summary || '', 4000)};
+    });
   const telegram = telegramOf(db, request.clientId);
   const used = hoursUsed(request);
   const approved = Number(request.overLimitApproved?.hours) || 0;
   return {
     ...request,
+    meetingLink,
+    meetingLinkUnavailable: !!request.meetingLink && !meetingLink,
     number: 'ПС-' + request.seq,
     statusName: STATUSES[request.status] || request.status,
     categoryName: lists.CATEGORIES[request.category]?.name || 'Категория не выбрана',
@@ -263,19 +271,31 @@ function overview(db, user, ctx = {}) {
 }
 
 function cleanLink(value) {
-  const raw = clip(value, 500);
-  if (!raw) return '';
-  let url;
-  try { url = new URL(raw); } catch { throw new HttpError(400, 'Проверьте ссылку на встречу'); }
-  if (url.protocol !== 'https:' || url.username || url.password) throw new HttpError(400, 'Нужна безопасная ссылка https://');
-  if (!TELEMOST_HOSTS.includes(url.hostname.toLowerCase())) throw new HttpError(400, 'Нужна ссылка на Яндекс Телемост (telemost.yandex.ru)');
-  return url.toString();
+  if (value == null || (typeof value === 'string' && !value.trim())) return '';
+  const url = Communications.meetingUrl('telemost', value);
+  if (!url) throw new HttpError(400, 'Нужна HTTPS-ссылка на Яндекс Телемост');
+  return value;
 }
 
-function rememberMeeting(state, actor, request, link) {
-  state.communications = state.communications || [];
-  if (!link || state.communications.some(item => item.entityType === 'client' && item.entityId === request.clientId && item.link === link)) return;
-  state.communications.push({id: M.uid(), entityType: 'client', entityId: request.clientId, kind: 'meeting', provider: 'telemost', title: 'Аудит с пресейлом · ПС-' + request.seq, link, note: request.meetingAt ? 'Встреча ' + String(request.meetingAt).replace('T', ' ') : '', createdBy: actor.id, createdAt: now(), status: 'Ссылка сохранена'});
+function rememberMeeting(state, actor, request) {
+  const link = request.meetingLink;
+  if (!link) return false;
+  const title = 'Аудит с пресейлом · ПС-' + request.seq;
+  state.communications ??= [];
+  const exists = state.communications.some(item =>
+    item.entityType === 'client' && item.entityId === request.clientId &&
+    item.kind === 'meeting' && item.provider === 'telemost' &&
+    // Older automatic entries only carry the request number in their title.
+    (item.presaleRequestId ? item.presaleRequestId === request.id : item.title === title) &&
+    Communications.sameMeetingUrl('telemost', item.link, link));
+  if (exists) return false;
+  state.communications.push({
+    id: M.uid(), entityType: 'client', entityId: request.clientId, kind: 'meeting',
+    provider: 'telemost', presaleRequestId: request.id, title, link,
+    note: request.meetingAt ? 'Встреча ' + String(request.meetingAt).replace('T', ' ') : '',
+    createdBy: actor.id, createdAt: now(), status: 'Ссылка сохранена'
+  });
+  return true;
 }
 
 function events(db, list) {
@@ -311,8 +331,7 @@ function create(db, user, body, ctx = {}) {
       timesheet: [], overLimitApproved: null, aiCheck: null, history: [{at: now(), by: actor.id, text: 'Заявка поставлена пресейлу'}],
     };
     writeRequest(db, request);
-    if (request.meetingLink) {
-      rememberMeeting(state, actor, request, request.meetingLink);
+    if (rememberMeeting(state, actor, request)) {
       store.save(db, state);
       store.bump(db);
     }
@@ -340,7 +359,7 @@ function update(db, user, id, body, ctx = {}) {
     const {state, actor} = snapshot(db, user);
     const request = getRequest(db, id);
     const rights = assertSee(state, actor, request);
-    const before = structuredClone(request);
+    const previousLink = request.meetingLink;
     const managerKeys = ['presaleId', 'developerId', 'category', 'hourLimit', 'meetingAt', 'meetingLink', 'recordingConsent', 'brief', 'mailByPresale', 'answersDue', 'overLimitApproved'];
     const workKeys = ['checklist', 'customQuestions', 'meetingNotes', 'estimate', 'timesheetAdd', 'timesheetRemove', 'questionsReady', 'estimateReady', 'applyAi'];
     const sharedKeys = ['answers', 'answersReceivedAt', 'status'];
@@ -380,8 +399,8 @@ function update(db, user, id, body, ctx = {}) {
     }
     if ('meetingAt' in body) request.meetingAt = clip(body.meetingAt, 16);
     if ('meetingLink' in body) {
-      request.meetingLink = cleanLink(body.meetingLink);
-      if (request.meetingLink) rememberMeeting(state, actor, request, request.meetingLink);
+      const link = cleanLink(body.meetingLink);
+      if (!Communications.sameMeetingUrl('telemost', previousLink, link)) request.meetingLink = link;
     }
     if ('recordingConsent' in body) request.recordingConsent = ['yes', 'no', 'unknown'].includes(body.recordingConsent) ? body.recordingConsent : 'unknown';
     if ('brief' in body) request.brief = clip(body.brief, 4000);
@@ -485,7 +504,7 @@ function update(db, user, id, body, ctx = {}) {
       request.status = body.status;
     }
     writeRequest(db, request);
-    if (JSON.stringify(before.meetingLink) !== JSON.stringify(request.meetingLink) && request.meetingLink) {
+    if (previousLink !== request.meetingLink && rememberMeeting(state, actor, request)) {
       store.save(db, state);
       store.bump(db);
     }

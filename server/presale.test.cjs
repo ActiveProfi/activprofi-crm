@@ -405,3 +405,83 @@ test('AI agent marks answered questions from meeting notes; presale confirms the
     fs.rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test('TC-02: presale hides historical destinations and accepts a verified replacement', async t => {
+  const {app, dir} = await boot();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive:true, force:true});
+  });
+  const cookie = await login(app.port,'elena','elena-pass-1');
+  const meetingLink = 'https://telemost.360.yandex.ru/j/123?token=x%2By#join';
+  const result = await request(app.port,'POST','/api/presale/requests',{cookie,
+    body:{clientId:'anna',presaleId:'ps',category:'bot',hourLimit:6,meetingLink}});
+  assert.equal(result.status,201);
+  const card = result.json.request;
+  assert.equal(card.meetingLink,meetingLink);
+  assert.ok(card.meetings.some(row=>row.link===meetingLink));
+  const bad = 'https://example.test/legacy';
+  app.db.run("UPDATE presale_requests SET data=json_set(data,'$.meetingLink',?) WHERE id=?",bad,card.id);
+  app.db.run("UPDATE communications SET data=json_set(data,'$.link',?) WHERE json_extract(data,'$.link')=?",bad,meetingLink);
+  const list = await request(app.port,'GET','/api/presale',{cookie});
+  const old = list.json.requests.find(row=>row.id===card.id);
+  assert.equal(old.meetingLink,'');
+  assert.equal(old.meetingLinkUnavailable,true);
+  assert.ok(old.meetings.some(row=>row.linkUnavailable && !row.link && row.provider==='Встреча'));
+  const update = body => request(app.port,'PATCH','/api/presale/requests/'+card.id,{cookie,body});
+  assert.equal((await update({meetingLink:'https://zoom.us/j/2'})).status,400);
+  assert.equal((await update({brief:'Updated'})).status,200);
+  assert.equal(JSON.parse(app.db.get('SELECT data FROM presale_requests WHERE id=?',card.id).data).meetingLink,bad);
+  assert.equal((await update({meetingLink})).json.request.meetingLink,meetingLink);
+});
+
+test('TC-02: preserve URL spelling and distinguish requests sharing a room', async t => {
+  const {app, dir} = await boot();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive:true, force:true});
+  });
+  const {db, port} = app;
+  const cookie = await login(port, 'elena', 'elena-pass-1');
+  const raw = 'https://TELEMOST.YANDEX.RU:443/x/../j/123?pwd=a%2Bb&lang=ru#join';
+  const canonical = new URL(raw).href;
+  const create = async (clientId, meetingLink) => {
+    const body = {clientId, presaleId:'ps', category:'bot', hourLimit:6, meetingLink};
+    const response = await request(port,'POST','/api/presale/requests',{cookie,body});
+    assert.equal(response.status,201);
+    return response.json.request.id;
+  };
+  const id = await create('anna',raw);
+  const patch = async body => {
+    const response = await request(port,'PATCH','/api/presale/requests/'+id,{cookie,body});
+    assert.equal(response.status,200);
+  };
+  const saved = () => JSON.parse(db.get('SELECT data FROM presale_requests WHERE id=?',id).data).meetingLink;
+  const rows = () => store.load(db).communications;
+  const initial = store.revision(db);
+  assert.equal(rows()[0].link,raw);
+  await patch({brief:'Updated',hourLimit:7,meetingLink:canonical});
+  assert.equal(saved(),raw);
+  assert.equal(store.revision(db),initial);
+  assert.equal(rows().length,1);
+  // Simulate a pre-upgrade automatic communication.
+  db.run("UPDATE communications SET data=json_remove(data,'$.presaleRequestId')");
+  await patch({meetingLink:''});
+  assert.equal(saved(),'');
+  await patch({meetingLink:canonical});
+  assert.equal(store.revision(db),initial);
+  assert.equal(rows()[0].link,raw);
+  await create('anna',canonical);
+  await create('olga',canonical);
+  assert.equal(rows().length,3);
+  assert.equal(new Set(rows().map(item=>item.id)).size,3);
+  await patch({meetingLink:canonical.replace('lang=ru','lang=en')});
+  await patch({meetingLink:canonical.replace('#join','#other')});
+  await patch({meetingLink:raw});
+  assert.equal(rows().length,5);
+  assert.equal(store.revision(db),initial+4);
+  assert.equal(saved(),raw);
+  const empty = await create('anna','');
+  assert.ok(empty);
+  assert.equal(store.revision(db),initial+4);
+});

@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const {M, Leads} = require('./models.cjs');
 const store = require('./store.cjs');
-const {present, upgradeInPlace} = require('./guard.cjs');
+const {present, upgradeInPlace, checkMeeting} = require('./guard.cjs');
 const {HttpError, domainError} = require('./errors.cjs');
 const {hashApiKey, newApiKey} = require('./passwords.cjs');
 const istok = require('./istok.cjs');
@@ -277,6 +277,8 @@ function importDump(db, requireActor, body) {
   const state = normalizeDump(body);
   for (const project of state.projects) displayFields.project(project);
   for (const client of state.clients) displayFields.client(client);
+  if (!Array.isArray(state.communications)) throw new HttpError(400, 'Некорректный список коммуникаций');
+  for (const item of state.communications) checkMeeting(item);
   let temporaryPasswords = [];
   const payload = db.transaction(() => {
     const user = requireAdmin();

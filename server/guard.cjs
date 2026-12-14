@@ -95,7 +95,10 @@ function present(state, user) {
   const communications = (view.communications || []).filter(item => {
     try { return Communications.allowed(view, user, item.entityType, item.entityId); }
     catch { return false; }
-  }).map(item => structuredClone(item));
+  }).map(item => {
+    if (Communications.validMeeting(item)) return item;
+    return {...item, link: '', linkUnavailable: true};
+  });
   const voice = M.has(view, user, 'voice.manage')
     ? (view.voiceCampaigns || []).filter(item => item.ownerId === user.id || user.role === 'admin' || user.role === 'rop').map(item => structuredClone(item))
     : [];
@@ -485,6 +488,14 @@ function applyProjectList(state, user, presented, incoming, name, onWrite) {
   }
 }
 
+function checkMeeting(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) throw new HttpError(400, 'Некорректная коммуникация');
+  if (!Communications.validMeeting(item)) {
+    throw new HttpError(400, 'Проверьте сервис и HTTPS-ссылку коммуникации ' + item.id);
+  }
+  delete item.linkUnavailable;
+}
+
 function applyCommunications(state, user, presented, incoming) {
   const prev = indexById(presented.communications, 'коммуникация');
   const next = indexById(incoming.communications, 'коммуникация');
@@ -494,12 +505,27 @@ function applyCommunications(state, user, presented, incoming) {
       if (state.communications.some(row => row.id === id)) throw new HttpError(403, 'Нет доступа к коммуникации');
       if (item.createdBy !== user.id) throw new HttpError(403, 'Нельзя сохранить чужую коммуникацию');
       if (!Communications.allowed(state, user, item.entityType, item.entityId)) throw new HttpError(403, 'Нет доступа к коммуникации');
+      checkMeeting(item);
       state.communications.push(item);
       continue;
     }
     if (!same(before, item)) {
       if (before.createdBy !== user.id && user.role !== 'admin') throw new HttpError(403, 'Нет доступа к коммуникации');
       const index = state.communications.findIndex(row => row.id === id);
+      const stored = state.communications[index];
+      // The workspace hides legacy URLs. Preserve the original on unrelated edits.
+      if (!Communications.validMeeting(stored) && item.kind === stored.kind &&
+          item.provider === stored.provider && (item.link === '' || item.link === stored.link)) {
+        delete item.linkUnavailable;
+        if (Object.hasOwn(stored, 'link')) item.link = stored.link;
+        else delete item.link;
+      } else {
+        checkMeeting(item);
+        if (item.kind === 'meeting' && stored.kind === item.kind && stored.provider === item.provider &&
+            Communications.sameMeetingUrl(item.provider, stored.link, item.link)) {
+          item.link = stored.link;
+        }
+      }
       state.communications[index] = item;
     }
   }
@@ -643,7 +669,7 @@ function mergeWorkspace(db, requireActor, revision, incoming) {
     const state = store.load(db);
     const actor = state.users.find(item => item.id === user.id);
     if (!actor) throw new HttpError(401, 'Пользователь не найден');
-    let dirty = upgradeInPlace(state);
+    upgradeInPlace(state);
     const secrets = pullSecrets(incoming);
     const clean = secrets.clone;
     const presented = present(state, actor);
@@ -683,10 +709,8 @@ function mergeWorkspace(db, requireActor, revision, incoming) {
     }
     const passwords = {};
     for (const [id, password] of Object.entries(secrets.accepted)) passwords[id] = hashPassword(password);
-    const changed = dirty || !same(present(storeSnapshot(state), actor), presented) || Object.keys(passwords).length > 0;
-    // Сравнение через повторное чтение не нужно: сохраняем, если секреты или JSON состояния изменились.
-    const changedState = JSON.stringify(stable(stripVolatile(state))) !== JSON.stringify(stable(stripVolatile(store.load(db))));
-    if (changedState || Object.keys(passwords).length || dirty) {
+    const changedState = !same(stripVolatile(state), stripVolatile(store.load(db)));
+    if (changedState || Object.keys(passwords).length) {
       const before = store.load(db);
       events = notify.publish(db, before, state, actor.id);
       // Сменили логин — старые сессии сотрудника закрываем: войти нужно уже с новым логином.
@@ -711,11 +735,9 @@ function mergeWorkspace(db, requireActor, revision, incoming) {
 function stripVolatile(state) {
   const copy = structuredClone(state);
   delete copy.revision;
+  // tidyWorkspace sets this in memory on every load. Actual role changes are compared above.
+  delete copy.rolesTidyVersion;
   return copy;
 }
 
-function storeSnapshot(state) {
-  return state;
-}
-
-module.exports = {present, workspacePayload, mergeWorkspace, saveRecords, same, upgradeInPlace, ensureLostStage};
+module.exports = {checkMeeting, present, workspacePayload, mergeWorkspace, saveRecords, same, upgradeInPlace, ensureLostStage};

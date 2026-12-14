@@ -1298,3 +1298,80 @@ test('copied profile login does not block employees, and a real duplicate still 
     fs.rmSync(dir, {recursive: true, force: true});
   }
 });
+
+test('TC-02: workspace, import and legacy meeting round trip', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {port, db} = app;
+  const cookie = await login(port, 'admin', 'admin-pass-1');
+  const headers = {'X-Requested-With': 'ActivProfi'};
+  const state = store.load(db);
+  const old = {id:'old', entityType:'client', entityId:state.clients[0].id, createdBy:'admin',
+    kind:'meeting', provider:'zoom', link:'https://example.test/old', title:'Old'};
+  state.communications.push(old);
+  db.transaction(() => store.save(db,state));
+  const read = async () => (await request(port,'GET','/api/workspace',{cookie})).json;
+  const write = body => request(port,'PUT','/api/workspace',{cookie,headers,body});
+  const body = await read();
+  const row = body.state.communications.find(item => item.id === old.id);
+  assert.equal(row.link,'');
+  assert.equal(row.linkUnavailable,true);
+  row.note = 'edited';
+  assert.equal((await write(body)).status,200);
+  assert.deepEqual(store.load(db).communications.find(item => item.id === old.id),{...old,note:'edited'});
+  const valid = await read();
+  const link='https://eu.zoom.us/j/2?pwd=a%2Bb&lang=ru#join';
+  valid.state.communications.push({...old,id:'new',link});
+  assert.equal((await write(valid)).status,200);
+  const saved = await read();
+  assert.equal(saved.state.communications.find(item=>item.id==='new').link,link);
+  for (const patch of [{provider:'telemost'},{kind:'call'},{link:old.link}]) {
+    const changed = structuredClone(saved);
+    Object.assign(changed.state.communications.find(item=>item.id==='new'),patch);
+    assert.equal((await write(changed)).status,400);
+  }
+  saved.state.communications.push({...old,id:'bad'});
+  assert.equal((await write(saved)).status,400);
+  const imported = await request(port,'POST','/api/migration/import',{cookie,headers,body:saved});
+  assert.equal(imported.status,400);
+  assert.match(imported.json.error,/bad/);
+  assert.equal(store.revision(db),saved.revision);
+  saved.state.communications.pop();
+  assert.deepEqual(await read(),saved);
+});
+
+test('TC-02: import and resave preserve distinct communication IDs and URL spelling', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive:true, force:true});
+  });
+  const {db, port} = app;
+  const cookie = await login(port,'admin','admin-pass-1');
+  const headers = {'X-Requested-With':'ActivProfi'};
+  const state = store.load(db);
+  const raw = 'https://EU.ZOOM.US:443/j/123?pwd=ABC&x=1#room';
+  const links = [raw,new URL(raw).href,'https://zoom.us'];
+  state.communications = links.map((link,index) => ({
+    id:'meeting-'+index, entityType:'client', entityId:state.clients[0].id,
+    createdBy:'admin', kind:'meeting', provider:'zoom', link
+  }));
+  const imported = await request(port,'POST','/api/migration/import',{cookie,headers,body:{state}});
+  assert.equal(imported.status,200);
+  const body = (await request(port,'GET','/api/workspace',{cookie})).json;
+  assert.deepEqual(body.state.communications,state.communications);
+  for (const row of body.state.communications) row.link = new URL(row.link).href;
+  const response = await request(port,'PUT','/api/workspace',{cookie,headers,body});
+  assert.equal(response.status,200);
+  assert.equal(store.revision(db),body.revision);
+  assert.deepEqual(store.load(db).communications,state.communications);
+  body.state.communications[0].note = 'real change';
+  const changed = await request(port,'PUT','/api/workspace',{cookie,headers,body});
+  assert.equal(changed.status,200);
+  assert.equal(store.revision(db),body.revision+1);
+  assert.equal(store.load(db).communications[0].link,raw);
+  assert.equal(store.load(db).communications[0].note,'real change');
+});
