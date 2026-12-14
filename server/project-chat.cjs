@@ -59,10 +59,32 @@ function clientsOf(state, project) {
   return (state.clients || []).filter(client => client.project === project.id);
 }
 
-function projectEmails(state, project) {
-  const fromCards = clientsOf(state, project).flatMap(client => contactKeys(client).filter(key => key.kind === 'email').map(key => key.value));
-  const fromProject = (project.recipients || []).map(item => String(item.email || '').trim().toLowerCase());
-  return [...new Set([...fromCards, ...fromProject])].filter(value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value));
+// Called only after the project mail permission check. A shared recipient
+// authorizes the address, never the corresponding client's conversation.
+function mailClients(state, actor, project, rights) {
+  return clientsOf(state, project).filter(client => rights.link || M.canClient(state, actor, client));
+}
+
+function mailTargets(state, actor, project, rights) {
+  const visible = new Set(mailClients(state, actor, project, rights));
+  const targets = new Map();
+  const matches = new Map();
+  for (const client of clientsOf(state, project)) {
+    for (const {kind, value} of contactKeys(client)) {
+      if (kind !== 'email' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) continue;
+      matches.set(value, matches.has(value) ? null : client);
+      if (visible.has(client)) targets.set(value, 'email-personal');
+    }
+  }
+  for (const item of project.recipients || []) {
+    const email = String(item.email || '').trim().toLowerCase();
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) targets.set(email, 'email-project');
+  }
+  for (const [email, channel] of targets) {
+    const client = matches.get(email);
+    targets.set(email, visible.has(client) ? {clientId: client.id, channel: 'email'} : {clientId: '', channel});
+  }
+  return targets;
 }
 
 // Права на чат с клиентом. see — читать и писать в группу Telegram, mail — видеть письма и писать на почту,
@@ -230,7 +252,7 @@ function clientPending(db, state, actor, project) {
     }
   }
   if (rights.mail) {
-    for (const item of mailFeed(state, project)) {
+    for (const item of mailFeed(state, actor, project, rights)) {
       if (item.status === 'draft') continue;
       const raw = (state.externalMessages || []).find(message => message.id === item.id);
       events.push({id: 'mail-' + item.id, at: item.at, fromClient: item.direction === 'in', mine: item.direction === 'out' && raw?.authorId === actor.id, author: item.direction === 'in' ? (item.author || 'Клиент') : '', text: item.subject ? item.subject + ' — ' + item.text : item.text});
@@ -306,11 +328,11 @@ function groupsOf(db, bot, user, state, project, rights) {
   return groups.map(group => ({...group, label: group.label.trim()}));
 }
 
-function mailFeed(state, project) {
-  const ids = new Set(clientsOf(state, project).map(client => client.id));
+function mailFeed(state, actor, project, rights) {
+  const ids = new Set(mailClients(state, actor, project, rights).map(client => client.id));
   const conversations = (state.conversations || []).filter(item => ids.has(item.clientId) && item.channelId === 'email' && !item.demo).map(item => item.id);
   const names = new Map((state.users || []).map(user => [user.id, user.name || '']));
-  return (state.externalMessages || []).filter(item => conversations.includes(item.conversationId)).map(item => ({
+  return (state.externalMessages || []).filter(item => conversations.includes(item.conversationId) && (item.status !== 'draft' || item.authorId === actor.id)).map(item => ({
     id: item.id,
     channel: 'email',
     direction: item.direction === 'inbound' ? 'in' : 'out',
@@ -338,7 +360,19 @@ function clientChat(db, user, projectId, ctx = {}) {
       }
     }
   }
-  if (rights.mail) feed.push(...mailFeed(state, project));
+  const targets = rights.mail ? mailTargets(state, actor, project, rights) : new Map();
+  if (rights.mail) {
+    feed.push(...mailFeed(state, actor, project, rights));
+    // Only new journal-only messages. Historical email rows duplicate client history.
+    const names = new Map(state.users.map(user => [user.id, user.name]));
+    for (const row of db.all("SELECT * FROM project_client_log WHERE project_id = ? AND channel IN ('email-project','email-personal') AND (user_id = ? OR (channel = 'email-project' AND status = 'sent')) ORDER BY id DESC", project.id, actor.id)) {
+      if (!targets.has(row.target)) continue;
+      if (row.user_id !== actor.id && !(project.recipients || []).some(r => String(r.email || '').trim().toLowerCase() === row.target)) continue;
+      feed.push({id: 'project-mail-' + row.id, channel: 'email', direction: 'out',
+        author: names.get(row.user_id) || 'Сотрудник', at: row.at, subject: row.subject,
+        text: row.text, status: row.status, error: row.error});
+    }
+  }
   feed.sort((a, b) => String(a.at).localeCompare(String(b.at)));
   const inbox = ctx.inbox ? ctx.inbox.status() : {configured: false};
   const candidates = bot && rights.link && !groups.some(group => group.kind === 'project')
@@ -353,7 +387,7 @@ function clientChat(db, user, projectId, ctx = {}) {
     mail: {
       send: Boolean(ctx.mailConfigured),
       receive: {configured: Boolean(inbox.configured), ok: inbox.ok, lastCheck: inbox.lastCheck || '', error: inbox.configured && inbox.ok === false ? String(inbox.error || '') : ''},
-      emails: rights.mail ? projectEmails(state, project) : [],
+      emails: [...targets.keys()],
       canSend: rights.mail,
     },
     feed: feed.slice(-300),
@@ -388,40 +422,47 @@ async function sendTelegram(db, user, projectId, body, ctx = {}) {
 }
 
 async function sendMail(db, user, projectId, body, mailer, ctx = {}) {
+  const authorized = actor => actor.active !== false && !actor.accountDisabled &&
+    !actor.mustChangePassword && (!ctx.sessionCurrent || ctx.sessionCurrent());
   const prepared = db.transaction(() => {
     const {state, actor, project} = readState(db, user, projectId);
+    if (!authorized(actor)) throw new HttpError(401, 'Нужно войти');
     const rights = clientRights(state, actor, project);
     if (!rights.mail) throw new HttpError(403, 'Писать клиенту на почту из проекта может руководитель, РП или менеджер клиента');
-    const allowed = projectEmails(state, project);
-    const to = clip(body?.to || allowed[0] || '', 200).toLowerCase();
-    if (!to || !allowed.includes(to)) throw new HttpError(400, 'Можно написать только на почту клиента проекта или адресата проекта');
+    const targets = mailTargets(state, actor, project, rights);
+    const to = clip(body?.to || targets.keys().next().value || '', 200).toLowerCase();
+    if (!to || !targets.has(to)) throw new HttpError(400, 'Можно написать только на почту клиента проекта или адресата проекта');
     if (clip(body?.confirmTo, 200).toLowerCase() !== to) throw new HttpError(400, 'Подтвердите получателя');
     const text = String(body?.text ?? '').trim();
     if (!text) throw new HttpError(400, 'Введите текст письма');
     if (text.length > MAIL_MAX) throw new HttpError(400, 'Письмо длиннее ' + MAIL_MAX + ' символов');
     const subject = clip(body?.subject, 180) || 'Проект «' + project.title + '»';
-    const client = clientsOf(state, project).find(item => contactKeys(item).some(key => key.kind === 'email' && key.value === to)) || clientsOf(state, project)[0] || null;
-    return {projectId: project.id, clientId: client?.id || '', to, subject, text};
+    return {projectId: project.id, ...targets.get(to), to, subject, text};
   });
   const finish = (status, error) => command(db, user, (state, actor) => {
-    const client = state.clients.find(item => item.id === prepared.clientId);
+    // SMTP may have yielded while contacts or rights changed. Never rebind.
+    const project = state.projects.find(item => item.id === prepared.projectId);
+    const rights = project && authorized(actor) && clientRights(state, actor, project);
+    const current = rights?.mail && mailTargets(state, actor, project, rights).get(prepared.to);
+    const client = prepared.clientId && current?.clientId === prepared.clientId
+      ? state.clients.find(item => item.id === prepared.clientId) : null;
+    const channel = !current || (!client && prepared.clientId) ? 'email-personal' : prepared.channel;
+    logSend(db, prepared.projectId, actor.id, channel, prepared.to, prepared.subject, prepared.text, status, error);
     if (client) outbound.remember(state, actor, client, {channel: 'почта', toLabel: prepared.to, text: prepared.text, subject: prepared.subject, status, error});
-    return {};
+    return {canRefresh: Boolean(current)};
   });
   if (!mailer?.settings?.configured) {
     finish('draft', outbound.MAIL_OFF);
-    logSend(db, prepared.projectId, user.id, 'email', prepared.to, prepared.subject, prepared.text, 'draft', outbound.MAIL_OFF);
     throw new HttpError(400, outbound.MAIL_OFF);
   }
   try {
     await mailer.send({to: prepared.to, subject: prepared.subject, text: prepared.text});
   } catch (error) {
     finish('error', String(error?.message || 'Письмо не ушло'));
-    logSend(db, prepared.projectId, user.id, 'email', prepared.to, prepared.subject, prepared.text, 'error', String(error?.message || ''));
     throw new HttpError(502, String(error?.message || 'Письмо не ушло'));
   }
-  finish('sent');
-  logSend(db, prepared.projectId, user.id, 'email', prepared.to, prepared.subject, prepared.text, 'sent', '');
+  // SMTP accepted the message. Losing access must not suggest a retry or disclose the chat.
+  if (!finish('sent').canRefresh) return {sent: true};
   return clientChat(db, user, projectId, ctx);
 }
 

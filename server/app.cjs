@@ -931,7 +931,11 @@ async function route(req, res, db, cfg) {
       const ctx = presaleCtx(db, cfg);
       if (!sub && method === 'GET') return send(res, 200, projectChat.clientChat(db, session.user, id, ctx));
       if (sub === 'telegram' && method === 'POST') return send(res, 200, await projectChat.sendTelegram(db, session.user, id, await readJson(req, 32 * 1024), ctx));
-      if (sub === 'mail' && method === 'POST') return send(res, 200, await projectChat.sendMail(db, session.user, id, await readJson(req, 64 * 1024), currentMailer(cfg), ctx));
+      if (sub === 'mail' && method === 'POST') {
+        const body = await readJson(req, 64 * 1024);
+        const sessionCurrent = () => auth(db, req)?.tokenHash === session.tokenHash;
+        return send(res, 200, await projectChat.sendMail(db, session.user, id, body, currentMailer(cfg), {...ctx, sessionCurrent}));
+      }
       if (sub === 'read' && method === 'POST') return send(res, 200, projectChat.markClientRead(db, session.user, id, ctx));
       if (sub === 'group') {
         const gc = tgGroup.createGroupConnect({db, projectChat});

@@ -57,7 +57,7 @@ async function login(port, name, password) {
   return res.cookie[0].split(';')[0];
 }
 
-function fakeSmtp() {
+function fakeSmtp(beforeAccept) {
   const messages = [];
   const server = net.createServer(socket => {
     let buffer = '';
@@ -72,7 +72,13 @@ function fakeSmtp() {
         const line = buffer.slice(0, index).replace(/\r$/, '');
         buffer = buffer.slice(index + 1);
         if (mode === 'data') {
-          if (line === '.') { messages.push(body); body = ''; mode = 'command'; reply('250 queued'); }
+          if (line === '.') {
+            messages.push(body);
+            body = '';
+            mode = 'command';
+            if (beforeAccept) beforeAccept().then(() => reply('250 queued'));
+            else reply('250 queued');
+          }
           else body += line + '\n';
           continue;
         }
@@ -581,4 +587,122 @@ test('BS-02: task edits preserve discussion boundaries and authorized assignment
     await app.close();
     fs.rmSync(dir, {recursive: true, force: true});
   }
+});
+
+for (const revoke of ['project', 'account', 'session']) {
+  test('AE-01: SMTP acknowledgement after revoking ' + revoke, async t => {
+    const entered = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const smtp = await fakeSmtp(() => { entered.resolve(); return resume.promise; });
+    const {app, dir} = await boot({smtp: {host: '127.0.0.1', port: String(smtp.port), secure: '0', from: 'crm@example.test'}});
+    const db = openDatabase(path.join(dir, 'crm.sqlite'));
+    t.after(async () => {
+      resume.resolve();
+      await app.close();
+      smtp.server.close();
+      db.close();
+      fs.rmSync(dir, {recursive: true, force: true});
+    });
+    const state = store.load(db);
+    state.projects.find(p => p.id === 'p1').members.push('sales');
+    store.save(db, state);
+    const cookie = await login(app.port, 'elena', 'elena-pass-1');
+    const admin = await login(app.port, 'admin', 'admin-pass-1');
+    const url = '/api/projects/p1/client-chat';
+    const to = 'anna@example.test';
+    const post = () => request(app.port, 'POST', url + '/mail', {cookie, body: {to, confirmTo: to, text: 'in flight'}});
+    const pending = post();
+    await Promise.race([entered.promise, pending.then(r => assert.fail('SMTP not reached: ' + r.status))]);
+    if (revoke === 'project') {
+      const current = store.load(db);
+      current.projects.find(p => p.id === 'p1').members = ['dev'];
+      store.save(db, current);
+    } else {
+      const access = accountDisabled => request(app.port, 'POST', '/api/employees/access', {
+        cookie: admin, body: {id: 'sales', accountDisabled, revision: store.revision(db)},
+      });
+      assert.equal((await access(true)).status, 200);
+      if (revoke === 'session') assert.equal((await access(false)).status, 200);
+    }
+    resume.resolve();
+    const result = await pending;
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.json, {sent: true});
+    const after = store.load(db);
+    assert.deepEqual(after.clients.find(c => c.id === 'anna').notes, []);
+    assert.equal(after.externalMessages?.length || 0, 0);
+    assert.equal(after.users.find(u => u.id === 'sales').accountDisabled, revoke === 'account');
+    const denied = revoke === 'project' ? 403 : 401;
+    assert.equal((await request(app.port, 'GET', url, {cookie})).status, denied);
+    assert.equal((await post()).status, denied);
+    assert.equal(smtp.messages.length, 1);
+    assert.deepEqual(db.all('SELECT status FROM project_client_log').map(r => r.status), ['sent']);
+  });
+}
+
+test('AE-01: project mail scopes, private drafts and recipient binding', async t => {
+  const {dir, databasePath} = baseDb();
+  const db = openDatabase(databasePath);
+  t.after(() => { db.close(); fs.rmSync(dir, {recursive: true, force: true}); });
+  const state = store.load(db);
+  state.projects.find(p => p.id === 'p1').members.push('sales');
+  const anna = state.clients.find(c => c.id === 'anna');
+  state.clients.push({...anna, id: 'other', ownerId: 'lead', phone: '', email: 'other@example.test'});
+  const sales = {id: 'sales'}, lead = {id: 'lead'};
+  const view = (user = sales) => chat.clientChat(db, user, 'p1');
+  const sent = [];
+  const smtp = {settings: {configured: true}, send: async m => sent.push(m)};
+  const send = (to, text, transport) => chat.sendMail(db, sales, 'p1', {to, confirmTo: to, text}, transport);
+  store.save(db, state);
+  const loaded = store.load(db);
+  for (const id of ['anna', 'other']) {
+    loaded.conversations.push({id, clientId: id, channelId: 'email', demo: false, readBy: {}});
+    loaded.externalMessages.push({id, conversationId: id, direction: 'inbound', text: id, at: '2026-12-01', sequence: 1});
+  }
+  loaded.externalMessages.push({id: 'private', conversationId: 'anna', direction: 'outbound', status: 'draft', authorId: 'lead', text: 'private', sequence: 2});
+  store.save(db, loaded);
+  assert.deepEqual(view().feed.map(m => m.text), ['anna']);
+  assert.equal(view(lead).feed.length, 3);
+  const inbox = chat.inbox(db, sales);
+  assert.equal(inbox.total, 1);
+  assert.equal(inbox.items[0].preview, 'anna');
+  assert.deepEqual(view().mail.emails, ['anna@example.test', 'projectmail@example.test']);
+  await assert.rejects(send('other@example.test', 'blocked', smtp));
+  assert.equal(sent.length, 0);
+  assert.equal(db.all('SELECT * FROM project_client_log').length, 0);
+  const shared = 'projectmail@example.test';
+  await assert.rejects(send(shared, 'mine'), /не подключена/);
+  assert.ok(view().feed.some(m => m.text === 'mine' && m.status === 'draft'));
+  assert.ok(!view(lead).feed.some(m => m.text === 'mine'));
+  await send(shared, 'project', smtp);
+  assert.ok(view(lead).feed.some(m => m.text === 'project'));
+  await send(anna.email, 'normal', smtp);
+  assert.equal(view().feed.filter(m => m.text === 'normal').length, 1);
+  const current = store.load(db);
+  assert.equal(current.externalMessages.length, 4);
+  current.clients.find(c => c.id === 'other').email = shared;
+  store.save(db, current);
+  await send(shared, 'duplicate', smtp);
+  assert.equal(store.load(db).externalMessages.length, 4);
+  assert.ok(view().feed.some(m => m.text === 'duplicate'));
+  await assert.rejects(send(shared, 'failed', {settings: smtp.settings, send: async () => { throw Error('offline'); }}), /offline/);
+  assert.ok(view().feed.some(m => m.status === 'error'));
+  await send(anna.email, 'in flight', {settings: smtp.settings, send: async () => {
+    const revoked = store.load(db);
+    revoked.clients.find(c => c.id === 'anna').ownerId = 'lead';
+    store.save(db, revoked);
+  }});
+  assert.equal(store.load(db).externalMessages.length, 4);
+  assert.ok(!view(lead).feed.some(m => m.text === 'in flight'));
+  await assert.rejects(send(shared, 'stale', smtp));
+  assert.equal(sent.length, 3);
+  assert.deepEqual(view().feed, []);
+
+  const empty = store.load(db);
+  empty.projects.find(p => p.id === 'p2').recipients = [{email: shared}];
+  store.save(db, empty);
+  const pm = {id: 'pm'};
+  await assert.rejects(chat.sendMail(db, pm, 'p2', {to: shared, confirmTo: shared, text: 'standalone'}), /не подключена/);
+  assert.deepEqual(chat.clientChat(db, pm, 'p2').feed.map(m => m.text), ['standalone']);
+  assert.equal(store.load(db).externalMessages.length, 4);
 });
