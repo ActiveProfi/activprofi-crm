@@ -340,7 +340,9 @@ function csvOf(rows) {
 }
 
 function rowsForIds(state, ids) {
-  return ids.map(id => state.clients.find(client => client.id === id)).filter(Boolean).map(client => exportRow(state, client));
+  return ids.map(id => state.clients.find(client => client.id === id))
+    .filter(client => client && !optedOut(client))
+    .map(client => exportRow(state, client));
 }
 
 function selectionExport(db, id, format) {

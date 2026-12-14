@@ -147,6 +147,48 @@ test('Istok updates an existing card, keeps the stage, and exports a selection b
     assert.equal(ack.json.status, 'taken');
     const again = await request(app.port, 'GET', '/api/integrations/selections?status=new', {headers: {Authorization: 'Bearer ' + readKey.json.key}});
     assert.equal(again.json.selections.some(item => item.id === selection.json.id), false);
+
+    // Change consent through the CRM after saving a two-client selection.
+    async function updateClients(changes) {
+      const {state, revision} = (await request(app.port, 'GET', '/api/workspace', {cookie: admin})).json;
+      for (const [id, fields] of changes) Object.assign(state.clients.find(c => c.id === id), fields);
+      const result = await request(app.port, 'PUT', '/api/workspace', {cookie: admin, body: {state, revision}});
+      assert.equal(result.status, 200);
+    }
+    const source = 'A10';
+    await updateClients([[own.json.id, {source}], [foreign.json.id, {source}]]);
+    const options = {cookie: admin, body: {name: 'A10', source}};
+    const saved = (await request(app.port, 'POST', '/api/mailing-selections', options)).json;
+    assert.equal(saved.count, 2);
+    const url = '/api/integrations/selections/' + saved.id;
+    const read = {headers: {'X-API-Key': readKey.json.key}};
+    const get = path => request(app.port, 'GET', path, read);
+    const initial = (await get(url + '?format=json')).json;
+    const initialCsv = (await get(url)).buf;
+    const allowed = initial.rows.filter(row => row['CRM-ID'] === foreign.json.id);
+    assert.equal(allowed.length, 1);
+    const flags = ['doNotContact', 'doNotCall', 'optedOut'];
+    for (const flag of flags) {
+      await updateClients([[own.json.id, Object.fromEntries(flags.map(key => [key, key === flag]))]]);
+      assert.equal((await request(app.port, 'POST', '/api/mailing-selections/preview', options)).json.count, 1);
+      assert.deepEqual((await get('/api/integrations/export?source=A10&format=json')).json.rows, allowed);
+      assert.deepEqual((await get(url + '?format=json')).json, {...initial, rows: allowed});
+      assert.equal((await get(url)).buf.toString(), require('./istok.cjs').csvOf(allowed));
+    }
+    await updateClients([[foreign.json.id, {doNotCall: true}]]);
+    assert.deepEqual((await get(url + '?format=json')).json.rows, []);
+    assert.equal((await get(url)).buf.toString(), '\uFEFF' + header + '\r\n');
+    const take = () => request(app.port, 'POST', url + '/ack', read);
+    const taken = (await take()).json;
+    assert.equal(taken.status, 'taken');
+    assert.deepEqual((await take()).json, taken);
+    assert.equal((await get('/api/integrations/selections?status=taken')).json.selections.find(s => s.id === saved.id).count, 2);
+    assert.deepEqual((await get(url + '?format=json')).json.rows, []);
+    await updateClients([[own.json.id, {optedOut: false, source: 'Changed'}], [foreign.json.id, {doNotCall: false}]]);
+    assert.deepEqual((await get(url + '?format=json')).json, {...initial, status: 'taken'});
+    assert.deepEqual((await get(url)).buf, initialCsv);
+    await request(app.port, 'DELETE', '/api/integration-keys/' + readKey.json.id, {cookie: admin});
+    assert.equal((await get(url)).status, 401);
   } finally {
     await app.close();
     fs.rmSync(dir, {recursive: true, force: true});
