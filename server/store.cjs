@@ -286,10 +286,15 @@ function findUserByLogin(db, login) {
 }
 
 function putFile(db, file) {
-  db.run(
-    'INSERT INTO files (id, project_id, name, mime, bytes, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET project_id = excluded.project_id, name = excluded.name, mime = excluded.mime, bytes = excluded.bytes, created_by = excluded.created_by, created_at = excluded.created_at',
+  const result = db.run(
+    `INSERT INTO files (id, project_id, name, mime, bytes, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET name = excluded.name, mime = excluded.mime,
+       bytes = excluded.bytes, created_by = excluded.created_by, created_at = excluded.created_at
+     WHERE files.project_id = excluded.project_id`,
     file.id, file.projectId, file.name, file.mime, file.bytes, file.createdBy, file.createdAt,
   );
+  return result.changes === 1;
 }
 
 function getFile(db, id) {

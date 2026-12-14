@@ -940,6 +940,75 @@ test('source comments are stored on the contact and a fully transferred file is 
   }
 });
 
+test('A-06: board upload, import retry and project isolation', async t => {
+  const {app, dir} = await listen();
+  const {db, port} = app;
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const anna = await login(port, 'anna', 'demo-pass-1');
+  const oleg = await login(port, 'oleg', 'demo-pass-1');
+  const admin = await login(port, 'admin', 'admin-pass-1');
+  const put = (id, cookie, project, name) => request(port, 'PUT', '/api/files/' + id, {
+    cookie, raw: Buffer.from(name),
+    headers: {'X-Requested-With': 'ActivProfi', 'X-Project-Id': project,
+      'X-File-Name': encodeURIComponent(name), 'Content-Type': 'text/plain'},
+  });
+  const id = 'board-file-1';
+  await t.test('create, repeat and download', async () => {
+    for (const name of ['old.txt', 'заметка.txt']) {
+      const saved = await put(id, anna, '1', name);
+      assert.equal(saved.status, 201);
+      assert.deepEqual(saved.json, {id, name});
+      const read = await request(port, 'GET', '/api/files/' + id, {cookie: anna});
+      assert.equal(read.status, 200);
+      assert.equal(read.buf.toString(), name);
+    }
+    assert.equal((await request(port, 'GET', '/api/files/' + id, {cookie: oleg})).status, 403);
+  });
+  await t.test('reject reassignment even for admin', async () => {
+    const before = store.getFile(db, id);
+    for (const cookie of [oleg, admin]) {
+      assert.equal((await put(id, cookie, '3', 'other.txt')).status, 403);
+      assert.deepEqual(store.getFile(db, id), before);
+    }
+  });
+  await t.test('concurrent creates preserve the winning file', async () => {
+    const key = 'board-race';
+    const results = await Promise.all([put(key, anna, '1', 'one'), put(key, oleg, '3', 'three')]);
+    assert.deepEqual(results.map(r => r.status).sort(), [201, 403]);
+    const row = store.getFile(db, key);
+    const first = results[0].status === 201;
+    assert.equal(row.project_id, first ? '1' : '3');
+    assert.equal(row.name, first ? 'one' : 'three');
+    assert.equal(Buffer.from(row.bytes).toString(), row.name);
+  });
+  await t.test('removed project membership at write boundary', async t => {
+    const before = store.getFile(db, id);
+    const transaction = db.transaction.bind(db);
+    t.mock.method(db, 'transaction', fn => {
+      const state = store.load(db);
+      const project = state.projects.find(p => p.id === '1');
+      project.members = project.members.filter(member => member !== 'anna');
+      transaction(() => store.save(db, state));
+      return transaction(fn);
+    });
+    assert.equal((await put(id, anna, '1', 'late.txt')).status, 403);
+    assert.deepEqual(store.getFile(db, id), before);
+  });
+  await t.test('revoked session at write boundary', async () => {
+    const before = store.getFile(db, id);
+    const transaction = db.transaction.bind(db);
+    t.mock.method(db, 'transaction', fn => {
+      db.run('DELETE FROM sessions');
+      return transaction(fn);
+    });
+    assert.equal((await put(id, admin, '1', 'late.txt')).status, 401);
+    assert.deepEqual(store.getFile(db, id), before);
+  });
+});
+
 test('project file is stored on the server and hidden from other projects', async () => {
   const {app, dir} = await listen();
   try {

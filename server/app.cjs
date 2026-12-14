@@ -584,15 +584,26 @@ async function route(req, res, db, cfg) {
     if (!/^[A-Za-z0-9._-]{8,80}$/.test(id)) throw new HttpError(400, 'Некорректный идентификатор файла');
     const projectId = String(req.headers['x-project-id'] || '');
     if (!projectId) throw new HttpError(400, 'Не указан проект');
-    const state = store.load(db);
-    const actor = state.users.find(item => item.id === session.user.id);
-    if (!M.canProject(state, actor, projectId)) throw new HttpError(403, 'Нет доступа к файлу проекта');
+    const checkAccess = user => {
+      const state = store.load(db);
+      const actor = state.users.find(item => item.id === user.id);
+      if (!actor || !M.canProject(state, actor, projectId)) throw new HttpError(403, 'Нет доступа к файлу проекта');
+    };
+    checkAccess(session.user);
     const bytes = await readBody(req, 20 * 1024 * 1024);
     if (!bytes.length) throw new HttpError(400, 'Пустой файл');
     let name = 'file';
     try { name = decodeURIComponent(String(req.headers['x-file-name'] || 'file')); } catch { name = 'file'; }
     name = path.basename(name).slice(0, 180) || 'file';
-    store.putFile(db, {id, projectId, name, mime: String(req.headers['content-type'] || 'application/octet-stream').slice(0, 120), bytes, createdBy: actor.id, createdAt: new Date().toISOString()});
+    db.transaction(() => {
+      const {user} = requireUser(db, req);
+      checkAccess(user);
+      const saved = store.putFile(db, {
+        id, projectId, name, mime: String(req.headers['content-type'] || 'application/octet-stream').slice(0, 120),
+        bytes, createdBy: user.id, createdAt: new Date().toISOString(),
+      });
+      if (!saved) throw new HttpError(403, 'Нет доступа к файлу проекта');
+    });
     return send(res, 201, {id, name});
   }
   if (fileMatch && method === 'GET') {
