@@ -392,7 +392,7 @@ async function buildPage({call, collected, draft, params, hide, log}) {
   };
   await fixTitles({call, raw, blocks, brief, collected, hide, warnings});
   const clean = page.cleanPage(raw, count, warnings);
-  if (typeof log === 'function') log({part: 'page', variants: count, style: clean.design.style, layout: clean.design.layout, fonts: clean.design.fonts, cta: clean.cta.type, blocks: clean.blocks.join(','), stages: clean.variants.map(item => item.stages.length).join('/'), calcFields: clean.calc ? clean.calc.groups.reduce((sum, group) => sum + group.fields.length, 0) : 0});
+  if (typeof log === 'function') log({part: 'page', variants: count, blocks: clean.blocks.length, stages: clean.variants.map(item => item.stages.length).join('/'), calcFields: clean.calc ? clean.calc.groups.reduce((sum, group) => sum + group.fields.length, 0) : 0});
   return {page: clean, warnings};
 }
 

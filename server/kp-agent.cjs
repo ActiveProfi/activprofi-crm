@@ -277,7 +277,11 @@ async function callModel(settings, model, messages, opts = {}) {
     if (status === 401 || status === 403) throw Object.assign(new HttpError(502, 'YandexGPT отклонил ключ доступа. Нужен действующий API-ключ сервисного аккаунта с ролью ai.languageModels.user (обратитесь к администратору).'), {why: 'auth ' + status});
     if (status === 429) throw Object.assign(new HttpError(429, 'YandexGPT просит подождать: слишком много запросов. Повторите через минуту.'), {retry: true, why: 'rate'});
     if (tooLong) throw Object.assign(new HttpError(413, 'Материалы слишком большие для YandexGPT. Сократите расшифровку встречи, описание пресейла или ТЗ и повторите.'), {why: 'too long'});
-    if (status === 400 && opts.schema && /schema/i.test(raw)) { console.log('[kp-agent] json schema rejected part=' + (opts.part || 'draft') + ' why=' + raw.replace(/\s+/g, ' ').replace(/client_id=\w+/g, '').slice(0, 300)); return callModel(settings, model, messages, {...opts, schema: null}); }
+    if (status === 400 && opts.schema && /schema/i.test(raw)) {
+      log({jobId: settings.jobId, part: opts.part || 'draft', model, attempt: opts.attempt,
+        status: 'schema_rejected', httpStatus: status, responseChars: raw.length});
+      return callModel(settings, model, messages, {...opts, schema: null});
+    }
     if (status === 404 || (status === 400 && /model/i.test(raw))) throw Object.assign(new HttpError(502, 'Модель YandexGPT недоступна в каталоге.'), {retry: true, why: 'model ' + status});
     throw Object.assign(new HttpError(502, 'YandexGPT вернул ошибку ' + status + '. Попробуйте ещё раз позже.'), {retry: status >= 500, why: 'http ' + status});
   }
@@ -541,8 +545,23 @@ function sweep(now = Date.now()) {
 }
 
 function log(entry) {
-  const parts = Object.entries(entry).map(([key, value]) => key + '=' + String(value).replace(/\s+/g, '_').slice(0, 120));
+  const parts = Object.entries(entry).filter(([, value]) => value !== undefined)
+    .map(([key, value]) => key + '=' + String(value).replace(/\s+/g, '_').slice(0, 120));
   console.log('[kp-agent] ' + parts.join(' '));
+}
+
+function errorCode(error) {
+  const code = error?.why;
+  if (typeof code === 'string' && /^(timeout|network|auth (401|403)|rate|too long|model (400|404)|http [1-5]\d\d|bad body|not json|no key)$/.test(code)) {
+    return code;
+  }
+  return error instanceof HttpError ? 'crm_http_error' : 'unexpected';
+}
+
+function tokenCount(value) {
+  if (typeof value !== 'number' && typeof value !== 'string') return undefined;
+  const count = Number(value);
+  return String(value).trim() && Number.isSafeInteger(count) && count >= 0 ? count : undefined;
 }
 
 function runParams(body) {
@@ -556,8 +575,10 @@ function runParams(body) {
   return {edits, style, previous: edits && previous ? previous : null, previousPage, selected: cleanSelected(body?.selected)};
 }
 
-async function run(db, user, body, cfg = {}, options = {}) {
+async function run(db, user, body, cfg = {}, options = {}, jobId = 'kpa-' + crypto.randomBytes(8).toString('hex')) {
   const settings = agentSettings(cfg);
+  settings.jobId = jobId;
+  const logJob = entry => log({jobId, ...entry});
   const started = Date.now();
   const params = runParams(body);
   const collected = await collect(db, user, {...body, selected: params.selected}, options);
@@ -568,15 +589,14 @@ async function run(db, user, body, cfg = {}, options = {}) {
   const messages = buildMessages(collected, params);
   const models = [settings.model, settings.model, settings.fallback].filter(Boolean);
   let lastError = null;
-  for (const model of models) {
+  for (const [attempt, model] of models.entries()) {
     try {
-      const answer = await callModel(settings, model, messages, {schema: DRAFT_SCHEMA});
-      if (process.env.KP_AGENT_DEBUG_DIR) try { fs.writeFileSync(path.join(process.env.KP_AGENT_DEBUG_DIR, 'draft-' + model.replace(/\W+/g, '_') + '-' + Date.now() + '.txt'), answer.text); } catch {}
+      const answer = await callModel(settings, model, messages, {schema: DRAFT_SCHEMA, attempt});
       const parsed = parseJson(answer.text);
       const result = validateDraft(parsed, {...options, selected: params.selected, comment: collected.comment, edits: params.edits, previous: params.previous});
-      log({status: 'ok', mode: params.previous ? 'regen' : 'new', user: collected.actor.login || collected.actor.id, client: collected.client.id, model, ms: Date.now() - started, selected: params.selected.length, tokensIn: answer.usage.inputTextTokens || '?', tokensOut: answer.usage.completionTokens || '?', variants: result.draft.variants.length, warnings: result.warnings.length});
+      logJob({status: 'ok', part: 'draft', mode: params.previous ? 'regen' : 'new', model, attempt, ms: Date.now() - started, selected: params.selected.length, tokensIn: tokenCount(answer.usage.inputTextTokens), tokensOut: tokenCount(answer.usage.completionTokens), variants: result.draft.variants.length, warnings: result.warnings.length});
       if (options.noPage) return {ok: true, model, ...result, sources: collected.sources, regenerated: Boolean(params.previous), ms: Date.now() - started};
-      const built = await pageAgent.buildPage({call: pageCaller(settings, collected), collected, draft: result.draft, params, hide: hidesecrets, log});
+      const built = await pageAgent.buildPage({call: pageCaller(settings, logJob), collected, draft: result.draft, params, hide: hidesecrets, log: logJob});
       settings.beforeSend();
       const codes = result.draft.variants.flatMap(variant => variant.lines.map(item => item.code));
       const demo = kpPage.suggestDemo([collected.comment, collected.client.company, collected.client.name, collected.client.clientTask, collected.project?.title, built.page?.cover?.sub, built.page?.brief?.niche].join(' '), built.page?.brief?.niche ? [] : codes);
@@ -595,7 +615,8 @@ async function run(db, user, body, cfg = {}, options = {}) {
       return {ok: true, model, ...result, note: note.slice(0, 12000), page: built.page, demo, sources: collected.sources, regenerated: Boolean(params.previous), ms: Date.now() - started};
     } catch (error) {
       lastError = error;
-      log({status: 'error', mode: params.previous ? 'regen' : 'new', user: collected.actor.login || collected.actor.id, client: collected.client.id, model, ms: Date.now() - started, why: error.why || error.message});
+      logJob({status: 'error', part: 'draft', mode: params.previous ? 'regen' : 'new', model, attempt, ms: Date.now() - started,
+        httpStatus: error instanceof HttpError ? error.status : undefined, why: errorCode(error)});
       if (!error.retry) break;
     }
   }
@@ -603,23 +624,24 @@ async function run(db, user, body, cfg = {}, options = {}) {
 }
 
 // Вызовы для страницы КП: основная модель (yandexgpt, не lite), при сбое ещё раз, затем облегчённая с пометкой.
-function pageCaller(settings, collected) {
+function pageCaller(settings, logJob) {
   return async (messages, opts = {}) => {
     const models = [settings.model, settings.model, settings.fallback].filter(Boolean);
     let lastError = null;
     for (const [attempt, model] of models.entries()) {
       const started = Date.now();
       try {
-        const answer = await callModel(settings, model, messages, opts);
+        const answer = await callModel(settings, model, messages, {...opts, attempt});
         const parsed = parseJson(answer.text);
-        if (process.env.KP_AGENT_DEBUG_DIR) try { fs.writeFileSync(path.join(process.env.KP_AGENT_DEBUG_DIR, (opts.part || 'part') + '-' + attempt + '.txt'), answer.text); } catch {}
-        log({status: parsed ? 'ok' : 'bad-json', part: opts.part, model, attempt, ms: Date.now() - started, tokensIn: answer.usage.inputTextTokens || '?', tokensOut: answer.usage.completionTokens || '?', client: collected.client.id});
+        logJob({status: parsed ? 'ok' : 'bad-json', part: opts.part, model, attempt, ms: Date.now() - started,
+          tokensIn: tokenCount(answer.usage.inputTextTokens), tokensOut: tokenCount(answer.usage.completionTokens)});
         if (!parsed) { lastError = Object.assign(new Error('ответ не в формате JSON'), {retry: true}); continue; }
         if (model !== settings.model) parsed._lite = true;
         return parsed;
       } catch (error) {
         lastError = error;
-        log({status: 'error', part: opts.part, model, attempt, ms: Date.now() - started, why: error.why || error.message});
+        logJob({status: 'error', part: opts.part, model, attempt, ms: Date.now() - started,
+          httpStatus: error instanceof HttpError ? error.status : undefined, why: errorCode(error)});
         if (!error.retry && attempt > 0) break;
       }
     }
@@ -638,14 +660,14 @@ function startJob(db, user, body, cfg = {}, options = {}) {
   const job = {id, userId: user.id, clientId: client.id, projectId: project?.id || '', status: 'running', startedAt: Date.now()};
   jobs.set(id, job);
   busy.add(user.id);
-  job.promise = run(db, user, {...body, expectedProjectId: job.projectId}, cfg, options)
+  job.promise = run(db, user, {...body, expectedProjectId: job.projectId}, cfg, options, job.id)
     .then(result => {
       if (jobs.get(id) !== job) return;
       job.status = 'done';
       job.result = result;
     })
     .catch(error => {
-      if (!(error instanceof HttpError)) console.error('[kp-agent] crash', error?.stack || error);
+      if (!(error instanceof HttpError)) log({jobId: job.id, status: 'crash', why: errorCode(error)});
       if (jobs.get(id) !== job) return;
       job.status = 'error';
       job.error = error instanceof HttpError ? error.message : 'Внутренняя ошибка агента КП';

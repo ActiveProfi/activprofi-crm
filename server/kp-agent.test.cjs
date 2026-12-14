@@ -291,7 +291,7 @@ test('эндпоинт агента: права, мок YandexGPT, данные 
 
     // В логах нет ключа и текста документов
     const all = logged.join('\n');
-    assert.match(all, /\[kp-agent\] status=ok/);
+    assert.match(all, /\[kp-agent\] jobId=kpa-[a-f0-9]+ status=ok/);
     assert.doesNotMatch(all, /test-key-not-real|Клиенту нужен|Secret123/);
   } finally {
     console.log = log;
@@ -445,6 +445,43 @@ async function runAgent(port, cookie, body) {
   const done = await waitJob(port, cookie, started.json.jobId);
   return done.json;
 }
+
+test('A-13: schema fallback, retry and page generation keep only diagnostic metadata', async t => {
+  const marker = 'A13_PRIVATE_FIXTURE';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-a13-'));
+  const previous = process.env.KP_AGENT_DEBUG_DIR;
+  process.env.KP_AGENT_DEBUG_DIR = dir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.KP_AGENT_DEBUG_DIR;
+    else process.env.KP_AGENT_DEBUG_DIR = previous;
+    fs.rmdirSync(dir);
+  });
+  const answers = [{status: 400, text: 'schema ' + marker}, marker, {status: 503, text: marker},
+    modelAnswer({diagnosticFixture: marker})];
+  const calls = [];
+  const pageCalls = [];
+  const app = await boot(answers, calls, pageCalls);
+  try {
+    const cookie = await login(app.port, 'elena', 'demo-pass-1');
+    const stdout = t.mock.method(console, 'log', () => {});
+    const stderr = t.mock.method(console, 'error', () => {});
+    const job = await runAgent(app.port, cookie, {clientId: '4', selected: [{code: 'P02'}]});
+    assert.equal(job.status, 'done');
+    assert.ok(job.result.page);
+    assert.equal(calls.length, 4);
+    assert.ok(calls[0].body.jsonSchema);
+    assert.equal(calls[1].body.jsonObject, true);
+    assert.match(calls[3].body.modelUri, /yandexgpt-lite/);
+    const files = fs.readdirSync(dir);
+    const output = [...stdout.mock.calls, ...stderr.mock.calls].map(call => call.arguments.join(' ')).join('\n');
+    for (const file of files) fs.unlinkSync(path.join(dir, file));
+    assert.deepEqual({contentLogged: output.includes(marker), files}, {contentLogged: false, files: []});
+    assert.match(output, /schema_rejected/);
+    assert.ok(output.split('\n').filter(Boolean).every(line => line.includes('jobId=' + job.jobId)));
+  } finally {
+    await app.close();
+  }
+});
 
 test('агент без файлов и расшифровки: только выбор продуктов и комментарий; пустой ответ модели не даёт «вариантов нет»', async () => {
   const calls = []; const answers = [];
