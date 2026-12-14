@@ -170,6 +170,12 @@ test('manager sends mail and telegram only for her own client', async () => {
     const raw = fake.messages.join('\n');
     assert.match(raw, /filename="kp.txt"/);
     assert.match(raw, /LmV4YW1wbGUvMQ/);
+    const sendTo = to => request(app.port, 'POST', '/api/mail/send', {cookie: elena, body: {clientId: 'anna', to, confirmTo: to, subject: 'Тест', text: 'Тест'}});
+    const count = fake.messages.length;
+    assert.equal((await sendTo('outside@example.test')).status, 400);
+    assert.equal(fake.messages.length, count);
+    assert.equal((await sendTo('office@example.test')).status, 200);
+    assert.equal(fake.messages.length, count + 1);
     const telegram = await request(app.port, 'POST', '/api/telegram/client-send', {cookie: elena, body: {clientId: 'anna', text: 'Написали в группу', confirmTo: 'группа проекта «Студия»'}});
     assert.equal(telegram.status, 200, JSON.stringify(telegram.json));
     assert.equal(app.telegram.memory.sent.at(-1).text.includes('Елена:'), true);

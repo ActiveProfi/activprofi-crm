@@ -104,7 +104,7 @@ test('won deal carries deadline, amount, mail and team; unknown calls stay with 
     const won = set.json.state.pipelines.find(item => item.id === 'inbound').stages.find(stage => stage.kind === 'won');
     const moved = await request(app.port, 'PATCH', '/api/clients/' + client.id, {cookie: elena, body: {
       stageId: won.id, inLeadBase: false, next: '', when: '', email: 'client@example.test', amount: 88000,
-      handover: {sold: 'Сайт и заявки', kp: 'Старт', amount: 88000, due: '2026-12-20', contacts: 'client@example.test', kpLink: '', files: []},
+      handover: {sold: 'Сайт и заявки', kp: 'Старт', amount: 88000, due: '2026-12-20', contacts: 'client@example.test team@example.test', kpLink: '', files: []},
     }});
     assert.equal(moved.status, 200, JSON.stringify(moved.json));
     const project = moved.json.state.projects.find(item => item.sourceClientId === client.id);
@@ -114,9 +114,15 @@ test('won deal carries deadline, amount, mail and team; unknown calls stay with 
     assert.equal(project.leaderId, 'lead');
     assert.equal(project.pmId, 'pm');
     assert.equal(project.description, 'Сайт и заявки');
-    assert.ok(project.recipients.some(item => item.email === 'client@example.test'));
+    assert.deepEqual(project.recipients.map(r => r.email), ['client@example.test', 'team@example.test']);
+    const manual = [...project.recipients, {name: 'Офис', email: 'office@example.test'}];
+    assert.equal((await request(app.port, 'PATCH', '/api/projects/' + project.id, {cookie: admin, body: {recipients: manual}})).status, 200);
+    const again = await request(app.port, 'PATCH', '/api/clients/' + client.id, {cookie: elena, body: {amount: 89000}});
+    assert.equal(again.status, 200);
+    assert.deepEqual(again.json.state.projects.find(p => p.id === project.id).recipients, manual);
     assert.equal(moved.json.state.clients.find(item => item.id === client.id).next, '');
     const cleared = await request(app.port, 'GET', '/api/workspace', {cookie: admin});
+    assert.deepEqual(cleared.json.state.permissionAudit.filter(e => e.id === project.id && e.type === 'project.recipients').map(e => e.source), ['handover', 'manual']);
     const noTeam = structuredClone(cleared.json.state);
     noTeam.desk = {dutyUserId: 'sales', defaultLeaderId: '', defaultPmId: ''};
     const savedDesk = await request(app.port, 'PUT', '/api/workspace', {cookie: admin, body: {revision: cleared.json.revision, state: noTeam}});

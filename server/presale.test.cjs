@@ -233,6 +233,19 @@ test('presale sees only the assigned request, without phones, prices or KP, and 
     assert.equal(sent.json.request.letters[0].status, 'sent');
     assert.equal(fake.messages.length, 1);
     assert.match(fake.messages[0], /To: <anna@example\.test>/);
+    const admin = await login(app.port, 'admin', 'admin-pass-1');
+    const to = 'office@example.test';
+    const createdProject = await request(app.port, 'POST', '/api/projects', {cookie: admin, body: {
+      title: 'Офис', client: 'Анна', recipients: [{email: to}],
+    }});
+    assert.equal(createdProject.status, 201);
+    const project = createdProject.json.state.projects.find(p => p.title === 'Офис');
+    assert.equal((await request(app.port, 'PATCH', '/api/clients/anna', {cookie: admin, body: {project: project.id}})).status, 200);
+    const send = address => request(app.port, 'POST', '/api/presale/requests/' + id + '/mail', {cookie: ps, body: {to: address, confirmTo: address, text: 'Уточнение'}});
+    assert.equal((await send('outside@example.test')).status, 400);
+    assert.equal(fake.messages.length, 1);
+    assert.equal((await send(to)).status, 200);
+    assert.equal(fake.messages.length, 2);
 
     const off = await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie: sales, body: {mailByPresale: false}});
     assert.equal(off.status, 200);
@@ -261,7 +274,8 @@ test('presale sees only the assigned request, without phones, prices or KP, and 
     assert.ok(bell.json.items.some(item => item.refKind === 'presale' && /Оценка готова|Техническая оценка/.test(item.title)));
     const workspaceSales = await request(app.port, 'GET', '/api/workspace', {cookie: sales});
     const anna = workspaceSales.json.state.clients.find(item => item.id === 'anna');
-    assert.match(anna.notes[0], /Пётр · .*Отправлено \(почта\) кому anna@example\.test/);
+    assert.match(anna.notes[0], /Пётр · .*Отправлено \(почта\) кому office@example\.test/);
+    assert.match(anna.notes[1], /Пётр · .*Отправлено \(почта\) кому anna@example\.test/);
     assert.ok(workspaceSales.json.state.communications.some(item => item.provider === 'telemost' && item.entityId === 'anna'));
   } finally {
     await app.close();

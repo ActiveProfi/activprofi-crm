@@ -389,6 +389,9 @@ test('client chat: access rights, confirmation, Telegram group of the project, m
     const leadView = await request(app.port, 'GET', base, {cookie: c.lead});
     assert.deepEqual(leadView.json.mail.emails.sort(), ['anna@example.test', 'projectmail@example.test']);
     assert.equal(leadView.json.mail.send, true);
+    const outside = 'outside@example.test';
+    assert.equal((await request(app.port, 'POST', base + '/mail', {cookie: c.pm, body: {to: outside, confirmTo: outside, text: 'Тест'}})).status, 400);
+    assert.equal(smtp.messages.length, 0);
     const mailed = await request(app.port, 'POST', base + '/mail', {cookie: c.pm, body: {to: 'projectmail@example.test', confirmTo: 'projectmail@example.test', subject: 'Сроки', text: 'Пришлём в пятницу.'}});
     assert.equal(mailed.status, 200, JSON.stringify(mailed.json));
     assert.equal(smtp.messages.length, 1);
@@ -748,4 +751,85 @@ test('AE-01: project mail scopes, private drafts and recipient binding', async t
   await assert.rejects(chat.sendMail(db, pm, 'p2', {to: shared, confirmTo: shared, text: 'standalone'}), /не подключена/);
   assert.deepEqual(chat.clientChat(db, pm, 'p2').feed.map(m => m.text), ['standalone']);
   assert.equal(store.load(db).externalMessages.length, 4);
+});
+
+test('AE-03: project recipients require management across saves and preserve stale record protection', async t => {
+  const {app, dir} = await boot();
+  t.after(async () => { await app.close(); fs.rmSync(dir, {recursive: true, force: true}); });
+  const c = await logins(app.port);
+  const call = (cookie, method, url, body) => request(app.port, method, url, {cookie, body});
+  const read = async cookie => (await call(cookie, 'GET', '/api/workspace')).json;
+  const path = '/api/projects/p1';
+  const workspace = await read(c.dev);
+  const p = workspace.state.projects.find(row => row.id === 'p1');
+  const original = structuredClone(p);
+  const extra = {name: 'Офис', email: ' Office@example.test '};
+  const save = cookie => call(cookie, 'POST', '/api/records', {items: [{kind: 'project', id: p.id, rev: p.recordRev, data: p}]});
+  p.board.notes.push({id: 'note', text: 'Работа'});
+  p.recipients.push(extra);
+  assert.equal((await save(c.dev)).status, 403);
+  assert.equal((await call(c.dev, 'PUT', '/api/workspace', workspace)).status, 403);
+  for (const recipients of [[], [extra], [{...original.recipients[0], name: 'Замена'}]]) {
+    assert.equal((await call(c.dev, 'PATCH', path, {recipients})).status, 403);
+  }
+  assert.deepEqual((await call(c.dev, 'GET', path)).json.project, original);
+  p.recipients = original.recipients;
+  assert.equal((await save(c.dev)).status, 200);
+  const updated = (await call(c.dev, 'GET', path)).json.project;
+  assert.deepEqual(updated.board, p.board);
+  p.recordRev = updated.recordRev;
+  const patch = recipients => call(c.pm, 'PATCH', path, {recipients});
+  const failed = await read(c.pm);
+  failed.state.projects.find(row => row.id === 'p1').recipients = [extra];
+  failed.state.desk = {...failed.state.desk, hourRate: 99999};
+  assert.equal((await call(c.pm, 'PUT', '/api/workspace', failed)).status, 403);
+  assert.deepEqual((await call(c.pm, 'GET', path)).json.project, updated);
+  for (const bad of [null, [{email: 'bad'}], [extra, {email: 'office@example.test'}]]) {
+    assert.equal((await patch(bad)).status, 400);
+  }
+  assert.equal((await patch([...p.recipients, extra])).status, 200);
+  assert.equal((await save(c.pm)).status, 409);
+  const saved = (await call(c.pm, 'GET', path)).json.project;
+  assert.deepEqual(saved.recipients, [...original.recipients, {...extra, email: 'Office@example.test'}]);
+  assert.equal((await patch(saved.recipients)).status, 200);
+  const audit = async () => (await read(c.admin)).state.permissionAudit.filter(e => e.type === 'project.recipients');
+  const events = await audit();
+  assert.equal(events.length, 1);
+  assert.equal(events[0].actor, 'pm');
+  assert.deepEqual(events[0].before, original.recipients);
+  assert.deepEqual(events[0].after, saved.recipients);
+  assert.equal((await patch([])).status, 200);
+  assert.equal((await audit()).length, 2);
+  const permissions = await read(c.admin);
+  permissions.state.rolePermissions.pm['projects.manage'] = false;
+  assert.equal((await call(c.admin, 'PUT', '/api/workspace', permissions)).status, 200);
+  assert.equal((await patch([extra])).status, 403);
+  const create = (cookie, recipients) => call(cookie, 'POST', '/api/projects', {title: 'Новый', client: 'CRM', recipients});
+  assert.equal((await create(c.pm, [extra])).status, 403);
+  assert.equal((await create(c.pm, [])).status, 201);
+  assert.equal((await create(c.admin, [extra])).status, 201);
+});
+
+test('AE-03: manager can clear or replace historical non-array recipients', async t => {
+  const {app, dir} = await boot();
+  const db = openDatabase(path.join(dir, 'crm.sqlite'));
+  t.after(async () => { db.close(); await app.close(); fs.rmSync(dir, {recursive: true, force: true}); });
+  const state = store.load(db);
+  const legacy = {email: 'legacy@example.test'};
+  for (const project of state.projects) project.recipients = legacy;
+  store.save(db, state);
+  const pm = await login(app.port, 'pavel', 'pavel-pass-1');
+  const dev = await login(app.port, 'denis', 'denis-pass-1');
+  const patch = (cookie, id, recipients) => request(app.port, 'PATCH', '/api/projects/' + id, {cookie, body: {recipients}});
+  assert.equal((await patch(dev, 'p1', [])).status, 403);
+  assert.deepEqual(store.load(db).projects.find(p => p.id === 'p1').recipients, legacy);
+  for (const [id, rows] of [['p1', []], ['p2', [{email: 'office@example.test'}]]]) {
+    assert.equal((await patch(pm, id, rows)).status, 200);
+    const saved = store.load(db);
+    assert.deepEqual(saved.projects.find(p => p.id === id).recipients, rows);
+    const event = saved.permissionAudit.at(-1);
+    assert.equal(event.id, id);
+    assert.deepEqual(event.before, []);
+    assert.deepEqual(event.after, rows);
+  }
 });

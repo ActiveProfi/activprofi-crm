@@ -296,7 +296,47 @@ function applyPipelines(state, user, incoming) {
 
 const PROJECT_SHELL = ['title', 'client', 'type', 'status', 'progress', 'deadline', 'next', 'leaderId', 'pmId', 'members', 'start', 'due', 'budget', 'description', 'kpManagerComment'];
 
-function applyProjects(state, user, presented, incoming) {
+function auditRecipients(state, user, project, before, source) {
+  const summary = rows => rows.map(r => ({id: r?.id, name: r?.name, email: r?.email}));
+  state.permissionAudit.push({actor: user.id, type: 'project.recipients', id: project.id,
+    at: new Date().toISOString(), source, before: summary(before), after: summary(project.recipients)});
+}
+
+function setRecipients(state, user, project, rows) {
+  if (!M.canManage(state, user, project.id)) throw new HttpError(403, 'Нет прав на изменение адресатов проекта');
+  if (!Array.isArray(rows)) throw new HttpError(400, 'Ожидается список адресатов');
+  const before = Array.isArray(project.recipients) ? project.recipients : [];
+  // Keep historical entries verbatim, including duplicates imported from a handover.
+  const retained = new Map();
+  for (const row of before) {
+    const token = JSON.stringify(stable(row));
+    retained.set(token, (retained.get(token) || 0) + 1);
+  }
+  const seen = new Set();
+  const changed = new Set();
+  const recipients = rows.map(row => {
+    const email = typeof row?.email === 'string' ? row.email.trim() : '';
+    const key = email.toLowerCase();
+    const token = JSON.stringify(stable(row));
+    if (retained.get(token)) {
+      retained.set(token, retained.get(token) - 1);
+      if (changed.has(key)) throw new HttpError(400, 'Адресат уже добавлен');
+      seen.add(key);
+      return row;
+    }
+    if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(email)) throw new HttpError(400, 'Проверьте почту адресата');
+    if (seen.has(key)) throw new HttpError(400, 'Адресат уже добавлен');
+    changed.add(key);
+    seen.add(key);
+    return {...row, email};
+  });
+  if (same(project.recipients, recipients)) return false;
+  project.recipients = recipients;
+  auditRecipients(state, user, project, before, 'manual');
+  return true;
+}
+
+function applyProjects(state, user, presented, incoming, recordSave = false) {
   const prev = indexById(presented.projects, 'проект');
   const next = indexById(incoming.projects, 'проект');
   for (const [id, project] of next) {
@@ -316,10 +356,13 @@ function applyProjects(state, user, presented, incoming) {
         members: team.members,
         devStage: Delivery.stageById(project.devStage) ? project.devStage : 'dev-start',
         budget: M.has(state, user, 'finance.view') ? Number(project.budget) || 0 : 0,
-        recipients: project.recipients || [],
+        recipients: [],
         board: project.board || {notes: [], links: [], comments: []},
         mockup: project.mockup || {name: '', data: ''},
       });
+      if (project.recipients != null && !same(project.recipients, [])) {
+        setRecipients(state, user, state.projects.at(-1), project.recipients);
+      }
       continue;
     }
     if (same(before, project)) continue;
@@ -339,13 +382,25 @@ function applyProjects(state, user, presented, incoming) {
       }
     }
     if (project.start && project.due && project.start > project.due) throw new HttpError(400, 'Начало позже срока');
-    for (const key of [...shell, ...keys.filter(key => ['board', 'mockup', 'sheets', 'recipients'].includes(key))]) {
+    if (keys.includes('recipients') && setRecipients(state, user, current, project.recipients) && !recordSave) {
+      // saveRecords increments the revision itself. Workspace and PATCH must invalidate stale records too.
+      current.recordRev = (Number(current.recordRev) || 1) + 1;
+    }
+    for (const key of [...shell, ...keys.filter(key => ['board', 'mockup', 'sheets'].includes(key))]) {
       if (key === 'budget' && !M.has(state, user, 'finance.view')) continue;
       current[key] = project[key];
     }
     if (keys.includes('devStage') && project.devStage !== current.devStage) {
       runDomain(() => Delivery.moveProject(state, user, id, project.devStage));
     }
+  }
+}
+
+function handoverProject(state, client, user) {
+  const count = state.projects.length;
+  const project = Delivery.ensureFromWon(state, client, user.id);
+  if (state.projects.length > count && project?.recipients.length) {
+    auditRecipients(state, user, project, [], 'handover');
   }
 }
 
@@ -393,7 +448,7 @@ function applyClients(state, user, presented, incoming) {
       assertContactShape(created);
       rememberClient(index, created);
       state.clients.push(created);
-      Delivery.ensureFromWon(state, created, user.id);
+      handoverProject(state, created, user);
       continue;
     }
     if (same(before, client)) continue;
@@ -417,7 +472,7 @@ function applyClients(state, user, presented, incoming) {
     if ((!current.project || !state.projects.some(item => item.id === current.project)) && previousProject && state.projects.some(item => item.id === previousProject)) {
       current.project = previousProject;
     }
-    Delivery.ensureFromWon(state, current, user.id);
+    handoverProject(state, current, user);
   }
 }
 
@@ -646,7 +701,7 @@ function saveRecords(db, requireActor, items) {
       if (index >= 0) incoming[listName][index] = copy;
       else incoming[listName].push(copy);
     }
-    applyProjects(state, actor, presented, incoming);
+    applyProjects(state, actor, presented, incoming, true);
     applyClients(state, actor, presented, incoming);
     applyTasks(state, actor, presented, incoming);
     for (const change of items) {
