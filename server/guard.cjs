@@ -67,6 +67,23 @@ function upgradeInPlace(state) {
   return JSON.stringify(state) !== before;
 }
 
+function workspaceUser(item, actor, projectContacts) {
+  const {id, name, role, active, telegram, sipuniExtension, assignmentCategory, permissionsUntil,
+    login, permissionOverrides, probation, mustChangePassword, accountDisabled} = item;
+  const profile = {id, name, role, active};
+  if (actor.role === 'admin' || actor.id === id) {
+    return {...profile, telegram, sipuniExtension, assignmentCategory, permissionsUntil,
+      login, permissionOverrides, probation, mustChangePassword,
+      ...(actor.role === 'admin' ? {accountDisabled} : {})};
+  }
+  // Team lists active colleagues. Handover also shows historical project contacts.
+  if (active !== false || projectContacts.has(id)) profile.telegram = telegram;
+  if (projectContacts.has(id)) profile.sipuniExtension = sipuniExtension;
+  // LeadModel evaluates the category on the day of assignment, including in an open tab.
+  if (assignmentCategory) Object.assign(profile, {assignmentCategory, permissionsUntil});
+  return profile;
+}
+
 function present(state, user) {
   const view = structuredClone(state);
   upgradeInPlace(view);
@@ -81,6 +98,11 @@ function present(state, user) {
     return copy;
   });
   const projectIds = new Set(projects.map(project => project.id));
+  const projectContacts = new Set(projects.map(project => project.pmId));
+  const members = new Set(projects.flatMap(project => project.members || []));
+  for (const person of view.users || []) {
+    if (members.has(person.id) && ['developer', 'dev_head'].includes(person.role)) projectContacts.add(person.id);
+  }
   const clients = M.visibleClients(view, user).map(client => structuredClone(client));
   const clientIds = new Set(clients.map(client => client.id));
   const tasks = M.visibleTasks(view, user).map(task => structuredClone(task));
@@ -112,13 +134,7 @@ function present(state, user) {
     coldStageVersion: view.coldStageVersion,
     statusStagesVersion: view.statusStagesVersion,
     googleClientId: view.googleClientId || '',
-    users: (view.users || []).map(item => {
-      const copy = structuredClone(item);
-      delete copy.password;
-      delete copy.password_hash;
-      if (user.role !== 'admin') delete copy.accountDisabled;
-      return copy;
-    }),
+    users: (view.users || []).map(item => workspaceUser(item, user, projectContacts)),
     rolePermissions: structuredClone(view.rolePermissions || {}),
     permissionAudit: user.role === 'admin' ? structuredClone(view.permissionAudit || []) : [],
     pipelines: structuredClone(view.pipelines || []),
@@ -733,6 +749,11 @@ function mergeWorkspace(db, requireActor, revision, incoming) {
     const clean = secrets.clone;
     const presented = present(state, actor);
     presented.revision = current;
+    // A tab opened before A-14 can still echo the entire previous directory unchanged.
+    if (actor.role !== 'admin' && clean.users?.some(u => u.id !== actor.id && u.login)) {
+      const previous = state.users.map(({password, password_hash, accountDisabled, ...profile}) => profile);
+      if (same(previous, clean.users)) clean.users = presented.users;
+    }
     applyUsers(state, actor, presented, clean, secrets);
     applyPipelines(state, actor, clean.pipelines);
     applyProjects(state, actor, presented, clean);

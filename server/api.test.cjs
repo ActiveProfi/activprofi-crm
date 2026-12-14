@@ -66,6 +66,43 @@ async function login(port, loginName, password) {
   return cookieOf(response);
 }
 
+test('A-14: workspace, directory and saves preserve assignments without disclosing peer settings', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const {port, db} = app;
+  const headers = {'X-Requested-With': 'ActivProfi'};
+  const cookie = await login(port, 'elena', 'demo-pass-1');
+  const get = path => request(port, 'GET', path, {cookie, headers});
+  const put = body => request(port, 'PUT', '/api/workspace', {cookie, headers, body});
+  const anna = users => users.find(x => x.id === 'anna');
+  const row = db.get('SELECT data FROM users WHERE id = ?', 'anna');
+  const data = {...JSON.parse(row.data), telegram: 'test_anna', sipuniExtension: '123',
+    permissionOverrides: {'finance.view': true}, permissionsUntil: '2030-01-01', extraPrivate: 'hidden'};
+  db.run('UPDATE users SET data = ? WHERE id = ?', JSON.stringify(data), 'anna');
+  const ws = (await get('/api/workspace')).json;
+  const users = ws.state.users;
+  assert.equal(anna(users).telegram, data.telegram);
+  assert.equal((await get('/api/employees')).status, 403);
+  assert.deepEqual((await get('/api/users')).json.users, users);
+  const full = store.load(db).users;
+  assert.deepEqual(users.map(x => x.id), full.map(x => x.id));
+  assert.equal((await put(ws)).status, 200);
+  for (const key of ['login', 'permissionOverrides', 'permissionsUntil', 'extraPrivate', 'probation', 'accountDisabled']) {
+    assert.ok(!(key in anna(users)), key);
+  }
+  const old = structuredClone(ws);
+  old.state.users = full.map(({accountDisabled, ...profile}) => profile);
+  const saved = await put(old);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.json.state.users, users);
+  anna(users).permissionOverrides = {'finance.view': false};
+  assert.equal((await put(ws)).status, 403);
+  assert.deepEqual(anna(store.load(db).users), anna(full));
+});
+
 test('TC-01: reject unsafe project and version fields on all general writes and import', async t => {
   const {app, dir} = await listen();
   t.after(async () => {
