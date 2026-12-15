@@ -686,6 +686,43 @@ test('AE-02: inbox follows client group access and current bindings', async t =>
   assert.deepEqual(await inbox(), empty);
 });
 
+test('AE-01: journal replies clear only my pending messages and survive recipient removal', async t => {
+  const {dir, databasePath} = baseDb();
+  const db = openDatabase(databasePath);
+  t.after(() => { db.close(); fs.rmSync(dir, {recursive: true, force: true}); });
+  const me = {id: 'pm'}, lead = {id: 'lead'};
+  const state = store.load(db);
+  state.conversations.push({id: 'c', clientId: 'anna', channelId: 'email', demo: false, readBy: {}});
+  state.externalMessages.push({id: 'm', conversationId: 'c', direction: 'inbound', text: 'question', at: '2020-01-01', sequence: 1});
+  store.save(db, state);
+  const to = 'projectmail@example.test';
+  const sent = [];
+  const smtp = {settings: {configured: true}, send: async m => sent.push(m.to)};
+  const send = (text, transport) => chat.sendMail(db, me, 'p1', {to, confirmTo: to, text}, transport);
+  const view = user => chat.clientChat(db, user, 'p1');
+  assert.equal(chat.inbox(db, me).total, 1);
+  await assert.rejects(send('draft'), /не подключена/);
+  await assert.rejects(send('failed', {...smtp, send: async () => { throw Error('offline'); }}), /offline/);
+  assert.equal(chat.inbox(db, me).total, 1);
+  await send('answer', smtp);
+  assert.equal(chat.inbox(db, me).total, 0);
+  assert.equal(chat.inbox(db, lead).total, 1);
+  assert.deepEqual(view(lead).feed.map(m => m.text), ['question', 'answer']);
+  const next = store.load(db);
+  assert.equal(next.externalMessages.length, 1);
+  next.projects.find(p => p.id === 'p1').recipients = [];
+  store.save(db, next);
+  assert.equal(chat.inbox(db, me).total, 0);
+  assert.deepEqual(view(me).feed.map(m => m.text).sort(), ['answer', 'draft', 'failed', 'question']);
+  assert.deepEqual(view(lead).feed.map(m => m.text), ['question']);
+  assert.deepEqual(view(me).mail.emails, ['anna@example.test']);
+  await assert.rejects(send('stale', smtp), /Можно написать/);
+  assert.deepEqual(sent, [to]);
+  next.externalMessages.push({id: 'new', conversationId: 'c', direction: 'inbound', text: 'later', at: '2099-01-01', sequence: 2});
+  store.save(db, next);
+  assert.deepEqual(chat.inbox(db, me).items.map(item => item.preview), ['later']);
+});
+
 test('AE-01: project mail scopes, private drafts and recipient binding', async t => {
   const {dir, databasePath} = baseDb();
   const db = openDatabase(databasePath);

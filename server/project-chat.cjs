@@ -252,6 +252,13 @@ function clientPending(db, state, actor, project, bot) {
       const raw = (state.externalMessages || []).find(message => message.id === item.id);
       events.push({id: 'mail-' + item.id, at: item.at, fromClient: item.direction === 'in', mine: item.direction === 'out' && raw?.authorId === actor.id, author: item.direction === 'in' ? (item.author || 'Клиент') : '', text: item.subject ? item.subject + ' — ' + item.text : item.text});
     }
+    if (events.some(event => event.fromClient)) {
+      // Journal-only replies have no corresponding client conversation.
+      const reply = db.get(`SELECT MAX(at) AS at FROM project_client_log
+        WHERE project_id = ? AND user_id = ? AND status = 'sent'
+          AND channel IN ('email-project','email-personal')`, project.id, actor.id);
+      if (reply.at) events.push({at: reply.at, mine: true});
+    }
   }
   events.sort((a, b) => String(a.at).localeCompare(String(b.at)));
   let lastMine = -1;
@@ -361,8 +368,9 @@ function clientChat(db, user, projectId, ctx = {}) {
     // Only new journal-only messages. Historical email rows duplicate client history.
     const names = new Map(state.users.map(user => [user.id, user.name]));
     for (const row of db.all("SELECT * FROM project_client_log WHERE project_id = ? AND channel IN ('email-project','email-personal') AND (user_id = ? OR (channel = 'email-project' AND status = 'sent')) ORDER BY id DESC", project.id, actor.id)) {
-      if (!targets.has(row.target)) continue;
-      if (row.user_id !== actor.id && !(project.recipients || []).some(r => String(r.email || '').trim().toLowerCase() === row.target)) continue;
+      // Removing a recipient stops sharing, but preserves the author's history.
+      if (row.user_id !== actor.id && (!targets.has(row.target) ||
+        !(project.recipients || []).some(r => String(r.email || '').trim().toLowerCase() === row.target))) continue;
       feed.push({id: 'project-mail-' + row.id, channel: 'email', direction: 'out',
         author: names.get(row.user_id) || 'Сотрудник', at: row.at, subject: row.subject,
         text: row.text, status: row.status, error: row.error});
