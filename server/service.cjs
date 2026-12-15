@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const {M, Leads} = require('./models.cjs');
 const store = require('./store.cjs');
-const {present, upgradeInPlace, checkMeeting} = require('./guard.cjs');
+const {present, upgradeInPlace, updateRecordRevisions, checkMeeting} = require('./guard.cjs');
 const {HttpError, domainError} = require('./errors.cjs');
 const {hashApiKey, newApiKey} = require('./passwords.cjs');
 const istok = require('./istok.cjs');
@@ -19,6 +19,7 @@ function command(db, user, fn) {
     const actor = state.users.find(item => item.id === user.id);
     if (!actor) throw new HttpError(401, 'Пользователь не найден');
     extra = domainWrap(() => fn(state, actor)) || {};
+    updateRecordRevisions(before, state);
     store.save(db, state);
     events = notify.publish(db, before, state, actor.id);
     const revision = store.bump(db);
@@ -139,8 +140,6 @@ function fromIstok(raw) {
 function logTime(db, user, body) {
   return command(db, user, (state, actor) => {
     const entry = M.logTime(state, actor, body?.taskId, body);
-    const task = state.tasks.find(item => item.id === body.taskId);
-    if (task) task.recordRev = (Number(task.recordRev) || 1) + 1;
     return {entry};
   });
 }
@@ -335,6 +334,7 @@ function importDump(db, requireActor, body) {
       }
     }
     if (!state.users.some(item => item.role === 'admin')) throw new HttpError(400, 'В выгрузке должен остаться хотя бы один администратор');
+    updateRecordRevisions(store.load(db), state);
     store.save(db, state, {passwords});
     const revision = store.bump(db);
     const actor = state.users.find(item => item.id === user.id) || state.users.find(item => item.role === 'admin');

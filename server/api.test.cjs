@@ -66,6 +66,76 @@ async function login(port, loginName, password) {
   return cookieOf(response);
 }
 
+test('P07/P08: workspace, record conflicts, payment history and storage rollback', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => { await app.close(); fs.rmSync(dir, {recursive: true, force: true}); });
+  const {port, db} = app;
+  const cookie = await login(port, 'admin', 'admin-pass-1');
+  const headers = {'X-Requested-With': 'ActivProfi'};
+  const read = async () => (await request(port, 'GET', '/api/workspace', {cookie})).json;
+  const put = body => request(port, 'PUT', '/api/workspace', {cookie, headers, body});
+  const record = (data, session = cookie) => request(port, 'POST', '/api/records', {
+    cookie: session, headers, body: {items: [{id: data.id, kind: 'client', rev: data.recordRev, data}]},
+  });
+  const initial = await read();
+  const old = structuredClone(initial.state.clients[0]);
+  const client = state => state.clients.find(c => c.id === old.id);
+  const forged = {...old, payments: [{kind: 'payment', amount: 1}]};
+  assert.equal((await record(forged)).status, 403);
+  initial.state.clients[0].name += ' edited';
+  initial.state.clients[0].recordRev = 999;
+  initial.state.communications.push({id:'local-note', kind:'call', createdBy:initial.user.id,
+    entityId:old.id, entityType:'client', createdAt:'old'});
+  initial.state.conversations.push({id:'local-chat', clientId:old.id, channelId:'email', readBy:{}});
+  const saved = await put(initial);
+  assert.equal(saved.status, 200, saved.json.error);
+  assert.equal(client(saved.json.state).recordRev, old.recordRev + 1);
+  assert.equal((await record(old)).status, 409);
+  const ws = await read();
+  const note = state => state.communications.find(m => m.id === 'local-note');
+  const chat = state => state.conversations.find(m => m.id === 'local-chat');
+  assert.notEqual(note(ws.state).createdAt, 'old');
+  for (const change of [
+    s => { note(s).createdBy = 'other'; },
+    s => { note(s).createdAt = 'old'; },
+    s => { note(s).entityId = 'missing'; },
+    s => { chat(s).readBy.other = 1; },
+    s => { client(s).payments = forged.payments; },
+  ]) {
+    const copy = structuredClone(ws);
+    change(copy.state);
+    assert.equal((await put(copy)).status, 403);
+  }
+  chat(ws.state).readBy[ws.user.id] = 1;
+  assert.equal((await put(ws)).status, 400);
+  chat(ws.state).readBy[ws.user.id] = 0;
+  note(ws.state).note = 'update';
+  assert.equal((await put(ws)).status, 200);
+  const sales = await login(port, 'elena', 'demo-pass-1');
+  const visible = (await request(port, 'GET', '/api/workspace', {cookie:sales})).json.state.clients;
+  const hidden = initial.state.clients.find(c => !visible.some(v => v.id === c.id));
+  assert.ok(hidden);
+  const denied = await record(hidden, sales);
+  assert.equal(denied.status, 403);
+  assert.deepEqual(denied.json, (await record({...hidden, id:'missing'}, sales)).json);
+  const before = await read();
+  db.run("CREATE TEMP TRIGGER fail_write BEFORE INSERT ON clients BEGIN SELECT RAISE(ABORT, 'private-storage-detail'); END");
+  const failed = await record({...client(before.state), name:'rollback'});
+  assert.equal(failed.status, 500);
+  assert.ok(failed.headers['x-request-id']);
+  assert.doesNotMatch(failed.buf.toString(), /private-storage-detail/);
+  db.run('DROP TRIGGER temp.fail_write');
+  assert.deepEqual(await read(), before);
+  const dump = (await request(port, 'GET', '/api/migration/export', {cookie})).json;
+  const prior = client(before.state);
+  client(dump.state).name += ' imported';
+  client(dump.state).recordRev = 1;
+  const imported = await request(port, 'POST', '/api/migration/import', {cookie, headers, body:dump});
+  assert.equal(imported.status, 200);
+  assert.equal(client(store.load(db)).recordRev, prior.recordRev + 1);
+  assert.equal((await record(prior)).status, 409);
+});
+
 test('A-14: workspace, directory and saves preserve assignments without disclosing peer settings', async t => {
   const {app, dir} = await listen();
   t.after(async () => {

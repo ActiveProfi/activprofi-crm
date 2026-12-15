@@ -352,7 +352,7 @@ function setRecipients(state, user, project, rows) {
   return true;
 }
 
-function applyProjects(state, user, presented, incoming, recordSave = false) {
+function applyProjects(state, user, presented, incoming) {
   const prev = indexById(presented.projects, 'проект');
   const next = indexById(incoming.projects, 'проект');
   for (const [id, project] of next) {
@@ -398,10 +398,7 @@ function applyProjects(state, user, presented, incoming, recordSave = false) {
       }
     }
     if (project.start && project.due && project.start > project.due) throw new HttpError(400, 'Начало позже срока');
-    if (keys.includes('recipients') && setRecipients(state, user, current, project.recipients) && !recordSave) {
-      // saveRecords increments the revision itself. Workspace and PATCH must invalidate stale records too.
-      current.recordRev = (Number(current.recordRev) || 1) + 1;
-    }
+    if (keys.includes('recipients')) setRecipients(state, user, current, project.recipients);
     for (const key of [...shell, ...keys.filter(key => ['board', 'mockup', 'sheets'].includes(key))]) {
       if (key === 'budget' && !M.has(state, user, 'finance.view')) continue;
       current[key] = project[key];
@@ -451,6 +448,7 @@ function applyClients(state, user, presented, incoming) {
     if (!before) {
       if (state.clients.some(item => item.id === id)) throw new HttpError(403, 'Нет доступа к клиенту');
       if (!M.has(state, user, 'clients.edit')) throw new HttpError(403, 'Добавление клиентов недоступно');
+      if (client.payments != null && !same(client.payments, [])) throw new HttpError(403, 'Используйте операции счетов и оплат');
       displayFields.client(client);
       const created = {...client, id, ownerId: M.has(state, user, 'leads.manage') && !M.onProbation(user) ? (client.ownerId || '') : user.id};
       if (!String(created.name || '').trim()) throw new HttpError(400, 'Заполните имя');
@@ -470,6 +468,10 @@ function applyClients(state, user, presented, incoming) {
     if (same(before, client)) continue;
     const current = state.clients.find(item => item.id === id);
     if (!current || !M.canClient(state, user, current) || !M.has(state, user, 'clients.edit')) throw new HttpError(403, 'Нет доступа к клиенту');
+    if (Object.hasOwn(client, 'payments') && !same(client.payments, current.payments) &&
+        !(current.payments == null && same(client.payments, []))) {
+      throw new HttpError(403, 'Используйте операции счетов и оплат');
+    }
     displayFields.client(client, before);
     if ((client.ownerId || '') !== (current.ownerId || '') && (!M.has(state, user, 'leads.manage') || M.onProbation(user))) throw new HttpError(403, 'Назначать менеджера может руководитель отдела или админ');
     if (client.project && client.project !== current.project && !M.canProject(state, user, client.project)) throw new HttpError(403, 'Нет доступа к проекту');
@@ -574,6 +576,11 @@ function checkMeeting(item, {importing = false} = {}) {
 }
 
 function applyCommunications(state, user, presented, incoming) {
+  function allowed(item) {
+    const rows = item.entityType === 'client' ? state.clients : state.projects;
+    return rows.some(row => row.id === item.entityId) &&
+      Communications.allowed(state, user, item.entityType, item.entityId);
+  }
   const prev = indexById(presented.communications, 'коммуникация');
   const next = indexById(incoming.communications, 'коммуникация');
   for (const [id, item] of next) {
@@ -581,8 +588,9 @@ function applyCommunications(state, user, presented, incoming) {
     if (!before) {
       if (state.communications.some(row => row.id === id)) throw new HttpError(403, 'Нет доступа к коммуникации');
       if (item.createdBy !== user.id) throw new HttpError(403, 'Нельзя сохранить чужую коммуникацию');
-      if (!Communications.allowed(state, user, item.entityType, item.entityId)) throw new HttpError(403, 'Нет доступа к коммуникации');
+      if (!allowed(item)) throw new HttpError(403, 'Нет доступа к коммуникации');
       checkMeeting(item);
+      item.createdAt = new Date().toISOString();
       state.communications.push(item);
       continue;
     }
@@ -590,9 +598,16 @@ function applyCommunications(state, user, presented, incoming) {
       if (before.createdBy !== user.id && user.role !== 'admin') throw new HttpError(403, 'Нет доступа к коммуникации');
       const index = state.communications.findIndex(row => row.id === id);
       const stored = state.communications[index];
+      if (item.createdBy !== stored.createdBy || item.createdAt !== stored.createdAt ||
+          !allowed(stored) || !allowed(item)) {
+        throw new HttpError(403, 'Нет доступа к коммуникации');
+      }
       // The workspace hides legacy URLs. Preserve the original on unrelated edits.
       if (!Communications.validMeeting(stored) && item.kind === stored.kind &&
           item.provider === stored.provider && (item.link === '' || item.link === stored.link)) {
+        if (item.entityId !== stored.entityId || item.entityType !== stored.entityType) {
+          throw new HttpError(400, 'Проверьте ссылку перед переносом коммуникации');
+        }
         delete item.linkUnavailable;
         if (Object.hasOwn(stored, 'link')) item.link = stored.link;
         else delete item.link;
@@ -633,10 +648,19 @@ function applyInbox(state, user, presented, incoming) {
     if (user.role !== 'admin') throw new HttpError(403, 'Каналы настраивает админ');
     state.messengerChannels = incoming.messengerChannels || [];
   }
+  const cursors = [];
   const prev = indexById(presented.conversations, 'переписка');
   const next = indexById(incoming.conversations, 'переписка');
   for (const [id, item] of next) {
     const before = prev.get(id);
+    if (!same(before?.readBy, item.readBy)) {
+      const marks = item.readBy;
+      if (!marks || typeof marks !== 'object' || Array.isArray(marks) ||
+          changedKeys(before?.readBy, marks).some(key => key !== user.id)) {
+        throw new HttpError(403, 'Можно менять только свою отметку прочтения');
+      }
+      if (Object.hasOwn(marks, user.id)) cursors.push(item);
+    }
     if (!before) {
       if (state.conversations.some(row => row.id === id)) throw new HttpError(403, 'Нет доступа к переписке');
       const client = state.clients.find(row => row.id === item.clientId);
@@ -679,6 +703,12 @@ function applyInbox(state, user, presented, incoming) {
     }
     if (!same(before, item)) throw new HttpError(403, 'Сообщения мессенджера не редактируются из CRM');
   }
+  for (const item of cursors) {
+    const value = item.readBy[user.id];
+    const max = state.externalMessages.reduce((n, m) => m.conversationId === item.id ? Math.max(n, Number(m.sequence) || 0) : n, 0);
+    if (!Inbox.canRead(state, user, item)) throw new HttpError(403, 'Нет доступа к переписке');
+    if (!Number.isSafeInteger(value) || value < 0 || value > max) throw new HttpError(400, 'Некорректная отметка прочтения');
+  }
 }
 
 function applyGoogle(state, user, incoming) {
@@ -708,7 +738,9 @@ function saveRecords(db, requireActor, items) {
       if (!listName || !change.id) throw new HttpError(400, 'Некорректная запись');
       const server = (state[listName] || []).find(item => item.id === change.id);
       const rev = Number(change.rev) || 0;
-      if (server && rev !== (Number(server.recordRev) || 1)) {
+      const visible = presented[listName].some(item => item.id === change.id);
+      if (!visible && rev) throw new HttpError(403, 'Нет доступа к записи');
+      if (visible && server && rev !== (Number(server.recordRev) || 1)) {
         throw new HttpError(409, 'Эту карточку уже изменили. Текст в форме сохранён — откройте карточку заново и перенесите правки.');
       }
       if (!server) fresh.add(change.id);
@@ -719,7 +751,7 @@ function saveRecords(db, requireActor, items) {
       if (index >= 0) incoming[listName][index] = copy;
       else incoming[listName].push(copy);
     }
-    applyProjects(state, actor, presented, incoming, true);
+    applyProjects(state, actor, presented, incoming);
     applyClients(state, actor, presented, incoming);
     applyTasks(state, actor, presented, incoming);
     for (const change of items) {
@@ -737,6 +769,22 @@ function saveRecords(db, requireActor, items) {
   return result;
 }
 
+function updateRecordRevisions(before, state) {
+  for (const name of ['clients', 'tasks', 'projects']) {
+    const prior = new Map((before[name] || []).map(row => [row.id, row]));
+    for (const row of state[name] || []) {
+      const old = prior.get(row.id);
+      if (!old) {
+        row.recordRev = 1;
+        continue;
+      }
+      const rev = Number(old.recordRev) || 1;
+      row.recordRev = old.recordRev;
+      row.recordRev = same(old, row) ? rev : rev + 1;
+    }
+  }
+}
+
 function mergeWorkspace(db, requireActor, revision, incoming) {
   let events = [];
   const result = db.transaction(() => {
@@ -747,6 +795,7 @@ function mergeWorkspace(db, requireActor, revision, incoming) {
     const actor = state.users.find(item => item.id === user.id);
     if (!actor) throw new HttpError(401, 'Пользователь не найден');
     upgradeInPlace(state);
+    const original = structuredClone(state);
     const secrets = pullSecrets(incoming);
     const clean = secrets.clone;
     const presented = present(state, actor);
@@ -791,6 +840,7 @@ function mergeWorkspace(db, requireActor, revision, incoming) {
     }
     const passwords = {};
     for (const [id, password] of Object.entries(secrets.accepted)) passwords[id] = hashPassword(password);
+    updateRecordRevisions(original, state);
     const changedState = !same(stripVolatile(state), stripVolatile(store.load(db)));
     if (changedState || Object.keys(passwords).length) {
       const before = store.load(db);
@@ -822,4 +872,4 @@ function stripVolatile(state) {
   return copy;
 }
 
-module.exports = {checkMeeting, present, workspacePayload, mergeWorkspace, saveRecords, same, upgradeInPlace, ensureLostStage};
+module.exports = {updateRecordRevisions, checkMeeting, present, workspacePayload, mergeWorkspace, saveRecords, same, upgradeInPlace, ensureLostStage};

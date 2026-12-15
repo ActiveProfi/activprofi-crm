@@ -80,6 +80,7 @@ function integrationKey(db, req, scope) {
   const bearer = String(req.headers.authorization || '').startsWith('Bearer ') ? String(req.headers.authorization).slice(7).trim() : '';
   const key = service.findIntegrationKey(db, header || bearer);
   if (!key) throw new HttpError(401, 'Неверный ключ интеграции');
+  req.auditActor = 'key:' + key.id;
   if (key.scope !== scope) throw new HttpError(403, scope === 'export:read' ? 'Этим ключом нельзя забирать выборки' : 'Этим ключом нельзя принимать лиды');
   return key;
 }
@@ -189,6 +190,7 @@ function auth(db, req) {
   const session = store.readSession(db, readCookie(req, 'ap_session'));
   if (!session) return null;
   session.user.sessionHash = session.tokenHash;
+  req.auditActor = 'user:' + session.user.id;
   return session;
 }
 
@@ -241,6 +243,19 @@ async function route(req, res, db, cfg) {
   const method = req.method || 'GET';
   const pathname = url.pathname;
   const api = pathname === '/api' || pathname.startsWith('/api/');
+  if (api) {
+    const operation = pathname.match(/^\/api\/(auth\/(?:login|logout|password)|employees\/access|migration\/(?:import|export)|integration-keys|integrations\/(?:export|selections))(?:\/|$)/)?.[1];
+    const requestId = crypto.randomUUID();
+    res.setHeader('X-Request-Id', requestId);
+    res.once('finish', () => {
+      const status = res.statusCode;
+      if (!operation && ![401, 403, 429].includes(status) && !res.storageFailure) return;
+      console.info(JSON.stringify({at: new Date().toISOString(), event: operation || 'api',
+        method, status, requestId,
+        actor: req.auditActor && crypto.createHash('sha256').update(req.auditActor).digest('hex'),
+        ...(res.storageFailure && {cause: 'sqlite'})}));
+    });
+  }
   if (api && pathname.includes('%00')) throw new HttpError(400, 'Недопустимый символ в идентификаторе');
 
   // Форма входа без скрипта не должна разбирать пароль и ставить куку. Просто вернуть на главную.
@@ -313,6 +328,7 @@ async function route(req, res, db, cfg) {
       throw new HttpError(401, 'Неверный логин или пароль');
     }
     loginGuard.success(login);
+    req.auditActor = 'user:' + found.id;
     try { employees.markLogin(db, found.id); } catch { /* список сотрудников не должен мешать входу */ }
     return send(res, 200, {user: session.user}, {'Set-Cookie': cookie(session.token, cfg, false, cookieIsSecure(req, cfg))});
   }
@@ -1021,7 +1037,8 @@ function handler(db, cfg, req, res) {
   route(req, res, db, cfg).catch(error => {
     const wrapped = error instanceof HttpError ? error : domainError(error);
     const status = wrapped.status || 500;
-    if (status >= 500) console.error(error);
+    if (wrapped.storage) res.storageFailure = true;
+    else if (status >= 500) console.error(error);
     if (!res.headersSent) send(res, status, {groupConfirmation: wrapped.groupConfirmation, error: status >= 500 ? 'Внутренняя ошибка сервера' : wrapped.message});
   });
 }

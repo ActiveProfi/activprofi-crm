@@ -667,6 +667,7 @@ function ingestMail(db, message) {
     const sequence = Math.max(0, ...state.externalMessages.filter(item => item.conversationId === conversationId).map(item => Number(item.sequence) || 0)) + 1;
     state.externalMessages.push({id: 'in-' + crypto.randomBytes(6).toString('hex'), conversationId, externalMessageId: key, direction: 'inbound', status: 'received', subject: message.subject || '', text: message.text || '(пустое письмо)', from, at: message.date || now(), sequence});
     client.notes = Array.isArray(client.notes) ? client.notes : [];
+    client.recordRev = (Number(client.recordRev) || 1) + 1;
     client.notes.unshift('Почта · ' + String(message.date || now()).slice(0, 10) + ': Входящее письмо от ' + from + (message.subject ? '. Тема: ' + message.subject : '') + '. ' + String(message.text || '').slice(0, 160));
     store.save(db, state);
     store.bump(db);
