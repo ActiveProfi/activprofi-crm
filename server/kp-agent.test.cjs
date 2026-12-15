@@ -916,6 +916,53 @@ test('страница КП: разные раскладки и стили да�
   assert.equal(sizes.size, 4, 'вёрстка разная');
 });
 
+test('КП: старый контракт сохраняет исходники сделки без привязки', async t => {
+  const app = await boot([], []);
+  t.after(() => app.close());
+  const cookie = await login(app.port, 'elena', 'demo-pass-1');
+  const clientId = '4';
+  const body = {clientId, comment: 'Сделка', meetingText: 'Встреча'};
+  assert.equal((await request(app.port, 'PUT', '/api/kp/inputs', {cookie, body})).status, 200);
+  const upload = {clientId, role: 'tz', name: 'task.txt', data: Buffer.from('Запись через бота').toString('base64')};
+  assert.equal((await request(app.port, 'POST', '/api/kp/inputs/file', {cookie, body: upload})).status, 200);
+  const {inputs} = (await request(app.port, 'GET', '/api/kp/inputs?clientId=4', {cookie})).json;
+  assert.equal(inputs.comment, body.comment);
+  assert.equal(inputs.meetingText, body.meetingText);
+  assert.equal(inputs.tz.name, upload.name);
+  assert.equal(inputs.tz.where, 'сделка');
+});
+
+test('КП: комментарий сделки переживает возврат доступа к проекту и генерацию', async t => {
+  const calls = [];
+  const app = await boot([modelAnswer()], calls);
+  t.after(() => app.close());
+  const cookie = await login(app.port, 'elena', 'demo-pass-1');
+  const change = fn => command(app.db, {id: 'admin'}, s => fn(s.projects.find(p => p.id === '1')));
+  const read = async () => (await request(app.port, 'GET', '/api/kp/inputs?clientId=1', {cookie})).json.inputs;
+  const save = async (expectedProjectId, comment) => {
+    const body = {clientId: '1', expectedProjectId, comment, meetingText: 'Встреча'};
+    assert.equal((await request(app.port, 'PUT', '/api/kp/inputs', {cookie, body})).status, 200);
+  };
+  change(p => { p.kpManagerComment = 'PROJECT_A'; p.members = p.members.filter(id => id !== 'sales'); });
+  await save('', 'DEAL_B');
+  change(p => p.members.push('sales'));
+  const restored = await read();
+  assert.equal(restored.comment, 'PROJECT_A');
+  await save('1', restored.comment);
+  assert.ok((await runAgent(app.port, cookie, {clientId: '1', expectedProjectId: '1', selected: [{code: 'P01'}]})).result.draft);
+  assert.match(JSON.stringify(calls), /PROJECT_A/);
+  assert.doesNotMatch(JSON.stringify(calls), /DEAL_B/);
+  assert.equal(require('./store.cjs').load(app.db).clients.find(c => c.id === '1').kpManagerComment, 'DEAL_B');
+  assert.equal(restored.dealComment, 'DEAL_B');
+  assert.equal((await read()).dealComment, 'DEAL_B');
+  await save('1', 'PROJECT_C');
+  assert.equal((await read()).dealComment, 'DEAL_B');
+  change(p => { p.members = p.members.filter(id => id !== 'sales'); });
+  const hidden = await read();
+  assert.equal(hidden.comment, 'DEAL_B');
+  assert.doesNotMatch(JSON.stringify(hidden), /PROJECT_/);
+});
+
 test('A-02: independent document slots, meeting, stale form and model retries', async t => {
   const calls = [], pages = [];
   const app = await boot([modelAnswer()], calls, pages);

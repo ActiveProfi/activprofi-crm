@@ -29,6 +29,12 @@ function checkProject(project, expectedId) {
   }
 }
 
+function checkWriteTarget(client, project, expectedId) {
+  // Legacy forms have only one destination on an unlinked deal. A hidden project still counts.
+  if (expectedId === undefined && !client.project) return;
+  checkProject(project, expectedId);
+}
+
 function access(state, user, clientId) {
   const actor = state.users.find(item => item.id === user.id);
   if (!actor || actor.accountDisabled === true || !ALLOWED_ROLES.has(actor.role)) throw new HttpError(403, 'Агент КП доступен администратору и менеджеру по продажам');
@@ -95,6 +101,7 @@ function inputsOf(db, state, actor, client, project) {
     projectId: project ? project.id : '',
     projectTitle: project ? clip(project.title || project.name, 200) : '',
     comment: projectComment || clientComment,
+    ...(projectComment && clientComment && projectComment !== clientComment ? {dealComment: clientComment} : {}),
     commentWhere: project ? 'проект' : 'сделка',
     meetingText: clip(client.kpMeetingText, MAX_MEETING),
     meetingAuto: auto,
@@ -113,12 +120,12 @@ function getInputs(db, user, clientId) {
 function saveInputs(db, user, body) {
   return command(db, user, (state, actor) => {
     const {client, project} = access(state, actor, body?.clientId);
-    checkProject(project, body.expectedProjectId);
+    checkWriteTarget(client, project, body.expectedProjectId);
     if (typeof body.comment === 'string') {
       const comment = clip(body.comment, MAX_COMMENT);
       if (project && M.canProject(state, actor, project.id)) {
-        project.kpManagerComment = comment;
-        client.kpManagerComment = '';
+        const displayed = clip(project.kpManagerComment, MAX_COMMENT) || clip(client.kpManagerComment, MAX_COMMENT);
+        if (comment !== displayed) project.kpManagerComment = comment;
       } else {
         client.kpManagerComment = comment;
       }
@@ -149,12 +156,12 @@ async function saveFile(db, user, body, options = {}) {
   const role = String(body?.role || '');
   if (!FILE_ROLES[role]) throw new HttpError(400, 'Выберите, что это за файл: пресейл или ТЗ');
   const initial = access(store.load(db), user, body.clientId);
-  checkProject(initial.project, body.expectedProjectId);
+  checkWriteTarget(initial.client, initial.project, body.expectedProjectId);
   const file = decodeFile(body);
   const read = await documentText({name: file.name, bytes: file.bytes}, options);
   const saved = command(db, user, (state, actor) => {
     const {client, project} = access(state, actor, body.clientId);
-    checkProject(project, initial.project?.id || '');
+    checkWriteTarget(client, project, body.expectedProjectId);
     if (project && M.canProject(state, actor, project.id)) {
       state.materials.push({id: crypto.randomUUID(), projectId: project.id, name: file.name, mime: file.mime, data: 'data:' + file.mime + ';base64,' + file.bytes.toString('base64'), createdBy: actor.id, createdAt: M.today(), role});
     } else {
