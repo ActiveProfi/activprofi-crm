@@ -305,7 +305,7 @@ test('presale sees only the assigned request, without phones, prices or KP, and 
     assert.equal(r1.checklist.zz, undefined);
     assert.equal(r1.letter.count, 17);
     assert.match(r1.letter.subject, /^Уточняющие вопросы по итогам встречи 09\.12\.2026 \[ПС-1\]$/);
-    assert.match(r1.letter.text, /Встреча записана с вашего согласия/);
+    assert.doesNotMatch(r1.letter.text, /Встреча записана с вашего согласия/);
     assert.match(r1.letter.text, /Объёмы:\n(\d+\. .+\n)*\d+\. Сколько филиалов подключаем\?/);
     assert.ok(!/Какую задачу нужно решить/.test(r1.letter.text), 'известный вопрос не уходит клиенту');
     assert.ok(!/скидк|₽|стоимость работ/i.test(r1.letter.text));
@@ -443,9 +443,26 @@ test('client replies come in by IMAP; other mail of the box is not downloaded', 
   }
 });
 
+test('AE-09: the letter stays neutral for every recording consent state', () => {
+  const request = {category: 'bot', checklist: {}, meetingAt: '2026-12-09', answersDue: '2026-12-14', seq: 1};
+  const neutral = presale.letter({}, {...request, recordingConsent: 'no'}, {});
+  assert.match(neutral.text, /Спасибо за встречу\. Чтобы подготовить/);
+  assert.doesNotMatch(neutral.text, /записана|с вашего согласия/i);
+  for (const fields of [{}, {recordingConsent: 'unknown'}, {recordingConsent: 'yes'}]) {
+    assert.deepEqual(presale.letter({}, {...request, ...fields}, {}), neutral);
+  }
+});
+
 test('Telemost meeting is created by API only with a token; mail parser keeps only the reply', async () => {
   const calls = [];
-  const fetchImpl = async (url, options) => { calls.push({url, options}); return {ok: true, status: 201, json: async () => ({id: 'c1', join_url: 'https://telemost.yandex.ru/j/55500011122233'})}; };
+  let refusal;
+  const fetchImpl = async (url, options) => {
+    calls.push({url, options});
+    if (refusal && JSON.parse(options.body).is_auto_cloud_recording_enabled) {
+      return {ok: false, status: refusal, json: async () => ({})};
+    }
+    return {ok: true, status: 201, json: async () => ({id: 'c1', join_url: 'https://telemost.yandex.ru/j/55500011122233'})};
+  };
   const {app, dir} = await boot({telemostToken: 'test-token', telemostFetch: fetchImpl});
   try {
     const sales = await login(app.port, 'elena', 'elena-pass-1');
@@ -459,6 +476,13 @@ test('Telemost meeting is created by API only with a token; mail parser keeps on
     assert.equal(calls[0].url, 'https://cloud-api.yandex.net/v1/telemost-api/conferences');
     assert.equal(JSON.parse(calls[0].options.body).is_auto_cloud_recording_enabled, true);
     assert.equal(calls[0].options.headers.Authorization, 'OAuth test-token');
+    for (refusal of [400, 402, 403]) {
+      calls.length = 0;
+      const retry = await request(app.port, 'POST', '/api/presale/requests/' + id + '/telemost', {cookie: sales});
+      assert.equal(retry.status, 200);
+      assert.deepEqual(calls.map(call => JSON.parse(call.options.body).is_auto_cloud_recording_enabled), [true, undefined]);
+      assert.equal(retry.json.request.meetingLink, made.json.request.meetingLink);
+    }
   } finally {
     await app.close();
     fs.rmSync(dir, {recursive: true, force: true});
