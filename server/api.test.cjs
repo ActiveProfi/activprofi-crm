@@ -66,6 +66,78 @@ async function login(port, loginName, password) {
   return cookieOf(response);
 }
 
+test('DB-01 TC-05 FG-02: restored IDs, snapshot history and correlated audit', async t => {
+  const {app, dir} = await listen();
+  t.after(async () => { await app.close(); fs.rmSync(dir, {recursive: true, force: true}); });
+  const {port, db} = app;
+  const lines = [];
+  const log = t.mock.method(console, 'info', line => lines.push(line));
+  const headers = {'X-Requested-With': 'ActivProfi'};
+  const cookie = await login(port, 'admin', 'admin-pass-1');
+  const call = (method, path, body) => request(port, method, path, {cookie, headers, body});
+  function event(res) {
+    const found = lines.map(line => JSON.parse(line)).find(e => e.requestId === res.headers['x-request-id']);
+    assert.ok(found);
+    assert.equal(found.status, res.status);
+    return found;
+  }
+  const failed = await call('POST', '/api/auth/login', {login:'probe@example.test', password:'private-password'});
+  assert.equal(event(failed).status, 401);
+  assert.ok(event(failed).source);
+  const snapshot = await call('GET', '/api/migration/export');
+  const original = snapshot.json.state;
+  const extra = {id:'restore-probe', name:'Private probe', email:'probe@example.test', notes:[], inLeadBase:true};
+  const restore = async state => {
+    const response = await call('POST', '/api/migration/import', {state});
+    assert.equal(response.status, 200, response.json?.error);
+    return response;
+  };
+  const withClient = {...original, clients:[...original.clients, extra]};
+  const first = await restore(withClient);
+  assert.equal(event(first).historyReplaced, false);
+  const prior = first.json.state.clients.find(c => c.id === extra.id);
+  await restore(original);
+  const again = await restore(withClient);
+  const stale = await call('POST', '/api/records', {items:[{kind:'client', id:extra.id,
+    rev:prior.recordRev, data:{...prior, name:'Stale'}}]});
+  assert.equal(stale.status, 409);
+  assert.equal(store.load(db).clients.find(c => c.id === extra.id).name, extra.name);
+  assert.equal(event(snapshot).clients, original.clients.length);
+  assert.equal(event(again).historyReplaced, true);
+  const audit = store.load(db).permissionAudit;
+  assert.deepEqual(audit.slice(0, -1), original.permissionAudit);
+  assert.equal(audit.at(-1).type, 'snapshot.import');
+  assert.equal(audit.at(-1).id, again.headers['x-request-id']);
+  const ws = (await call('GET', '/api/workspace')).json;
+  ws.state.rolePermissions.sales = {'clients.edit':false};
+  const changed = await call('PUT', '/api/workspace', ws);
+  assert.equal(changed.status, 200, changed.json.error);
+  assert.equal(event(changed).roles, 1);
+  const created = await call('POST', '/api/users', {login:'probe-user', name:'Private probe', role:'sales', password:'private-password'});
+  assert.equal(created.status, 201);
+  assert.equal(event(created).users, 1);
+  const disabled = await call('POST', '/api/employees/access', {
+    id:created.json.state.users.find(u => u.login === 'probe-user').id,
+    accountDisabled:true, revision:created.json.revision,
+  });
+  assert.equal(event(disabled).status, 200);
+  assert.equal(event(disabled).event, 'employees/access');
+  const denied = await request(port, 'GET', '/api/integrations/export');
+  assert.equal(event(denied).status, 401);
+  const key = await call('POST', '/api/integration-keys', {name:'Private probe', scope:'export:read'});
+  const get = format => request(port, 'GET', '/api/integrations/export?format=' + format,
+    {headers:{'X-API-Key':key.json.key}});
+  const json = await get('json');
+  const csv = await get('csv');
+  assert.equal(event(json).rows, json.json.rows.length);
+  assert.equal(event(csv).rows, json.json.rows.length);
+  assert.equal(event(csv).format, 'csv');
+  assert.ok(!lines.join('').includes(key.json.key));
+  assert.doesNotMatch(lines.join(''), /Private probe|probe@example|admin-pass-1|private-password|probe-user/);
+  log.mock.mockImplementation(() => { throw Error('collector unavailable'); });
+  assert.equal((await get('json')).status, 200);
+});
+
 test('P07/P08: workspace, record conflicts, payment history and storage rollback', async t => {
   const {app, dir} = await listen();
   t.after(async () => { await app.close(); fs.rmSync(dir, {recursive: true, force: true}); });

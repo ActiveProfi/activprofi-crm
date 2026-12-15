@@ -352,7 +352,7 @@ function selectionExport(db, id, format) {
   const state = store.load(db);
   const rows = rowsForIds(state, selection.clientIds);
   if (format === 'json') return {kind: 'json', body: {id: selection.id, name: selection.name, status: selection.status, rows}};
-  return {kind: 'csv', filename: 'selection-' + selection.id.slice(0, 8) + '.csv', body: csvOf(rows)};
+  return {kind: 'csv', count: rows.length, filename: 'selection-' + selection.id.slice(0, 8) + '.csv', body: csvOf(rows)};
 }
 
 function ackSelection(db, id) {
@@ -383,7 +383,7 @@ function filteredExport(db, query) {
   if (query.source) clients = clients.filter(client => client.source === clip(query.source, 120));
   if (since) clients = clients.filter(client => String(client.createdAt || '') >= since);
   const rows = clients.map(client => exportRow(state, client));
-  if (String(query.format || 'json') === 'csv') return {kind: 'csv', filename: 'crm-export.csv', body: csvOf(rows)};
+  if (String(query.format || 'json') === 'csv') return {kind: 'csv', count: rows.length, filename: 'crm-export.csv', body: csvOf(rows)};
   return {kind: 'json', body: {count: rows.length, rows}};
 }
 

@@ -86,6 +86,8 @@ function integrationKey(db, req, scope) {
 }
 
 function sendExport(res, exported) {
+  res.audit.format = exported.kind;
+  res.audit.rows = exported.kind === 'json' ? exported.body.rows.length : exported.count;
   if (exported.kind === 'json') return send(res, 200, exported.body);
   const body = Buffer.from(exported.body, 'utf8');
   res.writeHead(200, {
@@ -203,11 +205,11 @@ function requireUser(db, req, {allowTemporaryPassword = false} = {}) {
   return session;
 }
 
-async function editWorkspace(db, session, mutate) {
+async function editWorkspace(db, session, mutate, audit) {
   const current = workspacePayload(db, session.user);
   const draft = structuredClone(current.state);
   const result = mutate(draft) || {};
-  const saved = mergeWorkspace(db, () => session.user, current.revision, draft);
+  const saved = mergeWorkspace(db, () => session.user, current.revision, draft, audit);
   return {...saved, ...result};
 }
 
@@ -245,15 +247,21 @@ async function route(req, res, db, cfg) {
   const api = pathname === '/api' || pathname.startsWith('/api/');
   if (api) {
     const operation = pathname.match(/^\/api\/(auth\/(?:login|logout|password)|employees\/access|migration\/(?:import|export)|integration-keys|integrations\/(?:export|selections))(?:\/|$)/)?.[1];
-    const requestId = crypto.randomUUID();
-    res.setHeader('X-Request-Id', requestId);
+    const audit = res.audit = {requestId: crypto.randomUUID()};
+    res.setHeader('X-Request-Id', audit.requestId);
     res.once('finish', () => {
       const status = res.statusCode;
-      if (!operation && ![401, 403, 429].includes(status) && !res.storageFailure) return;
-      console.info(JSON.stringify({at: new Date().toISOString(), event: operation || 'api',
-        method, status, requestId,
-        actor: req.auditActor && crypto.createHash('sha256').update(req.auditActor).digest('hex'),
-        ...(res.storageFailure && {cause: 'sqlite'})}));
+      const permissions = status < 400 && (audit.roles || audit.users);
+      if (!operation && !permissions && ![401, 403, 429].includes(status) && !res.storageFailure) return;
+      try {
+        const digest = value => value && crypto.createHash('sha256').update(value).digest('hex');
+        console.info(JSON.stringify({at: new Date().toISOString(), event: operation || (permissions ? 'permissions' : 'api'),
+          method, status, requestId: audit.requestId, actor: digest(req.auditActor),
+          source: digest(clientIp(req, cfg)), ...(status < 400 && audit),
+          ...(res.storageFailure && {cause: 'sqlite'})}));
+      } catch {
+        // A logging failure must not terminate the HTTP process after a completed operation.
+      }
     });
   }
   if (api && pathname.includes('%00')) throw new HttpError(400, 'Недопустимый символ в идентификаторе');
@@ -380,7 +388,7 @@ async function route(req, res, db, cfg) {
     requireUser(db, req);
     const body = await readJson(req);
     if (!body.state || typeof body.state !== 'object') throw new HttpError(400, 'Нет данных для сохранения');
-    return send(res, 200, mergeWorkspace(db, () => requireUser(db, req).user, body.revision, body.state));
+    return send(res, 200, mergeWorkspace(db, () => requireUser(db, req).user, body.revision, body.state, res.audit));
   }
 
   if (pathname === '/api/employees/access' && method === 'POST') {
@@ -424,7 +432,7 @@ async function route(req, res, db, cfg) {
     const body = await readJson(req, 64 * 1024);
     const saved = await editWorkspace(db, session, draft => {
       draft.users.push({id: crypto.randomUUID(), name: body.name, login: body.login, password: body.password, role: body.role || 'sales', active: body.active !== false, permissionOverrides: body.permissionOverrides || {}, permissionsUntil: body.permissionsUntil || '', assignmentCategory: body.assignmentCategory || ''});
-    });
+    }, res.audit);
     return send(res, 201, saved);
   }
 
@@ -683,12 +691,14 @@ async function route(req, res, db, cfg) {
 
   if (pathname === '/api/migration/export' && method === 'GET') {
     const session = requireUser(db, req);
-    return send(res, 200, service.exportDump(db, session.user));
+    const dump = service.exportDump(db, session.user);
+    res.audit.clients = dump.state.clients.length;
+    return send(res, 200, dump);
   }
   if (pathname === '/api/migration/import' && method === 'POST') {
     requireUser(db, req);
     const body = await readJson(req, 48 * 1024 * 1024);
-    return send(res, 200, service.importDump(db, () => requireUser(db, req).user, body));
+    return send(res, 200, service.importDump(db, () => requireUser(db, req).user, body, res.audit));
   }
 
   if (pathname.startsWith('/api/telegram')) {

@@ -769,13 +769,13 @@ function saveRecords(db, requireActor, items) {
   return result;
 }
 
-function updateRecordRevisions(before, state) {
+function updateRecordRevisions(before, state, initialRevision = 1) {
   for (const name of ['clients', 'tasks', 'projects']) {
     const prior = new Map((before[name] || []).map(row => [row.id, row]));
     for (const row of state[name] || []) {
       const old = prior.get(row.id);
       if (!old) {
-        row.recordRev = 1;
+        row.recordRev = initialRevision;
         continue;
       }
       const rev = Number(old.recordRev) || 1;
@@ -785,7 +785,7 @@ function updateRecordRevisions(before, state) {
   }
 }
 
-function mergeWorkspace(db, requireActor, revision, incoming) {
+function mergeWorkspace(db, requireActor, revision, incoming, audit) {
   let events = [];
   const result = db.transaction(() => {
     const user = requireActor();
@@ -806,6 +806,11 @@ function mergeWorkspace(db, requireActor, revision, incoming) {
       if (same(previous, clean.users)) clean.users = presented.users;
     }
     applyUsers(state, actor, presented, clean, secrets);
+    if (audit && state.permissionAudit.length > original.permissionAudit.length) {
+      const added = state.permissionAudit.slice(original.permissionAudit.length);
+      audit.roles = added.filter(entry => entry.type === 'role').length;
+      audit.users = added.filter(entry => entry.type === 'user').length;
+    }
     applyPipelines(state, actor, clean.pipelines);
     applyProjects(state, actor, presented, clean);
     applyClients(state, actor, presented, clean);

@@ -278,7 +278,7 @@ function checkImportedFields(db, item, validate, lookup) {
   }
 }
 
-function importDump(db, requireActor, body) {
+function importDump(db, requireActor, body, audit) {
   function requireAdmin() {
     const user = requireActor();
     if (user.role !== 'admin') throw new HttpError(403, 'Загрузку выгрузки делает администратор');
@@ -334,7 +334,15 @@ function importDump(db, requireActor, body) {
       }
     }
     if (!state.users.some(item => item.role === 'admin')) throw new HttpError(400, 'В выгрузке должен остаться хотя бы один администратор');
-    updateRecordRevisions(store.load(db), state);
+    const previous = store.load(db);
+    // A snapshot can restore an ID removed by a previous import. Do not restart its version at 1.
+    updateRecordRevisions(previous, state, store.revision(db) + 1);
+    const historyReplaced = previous.permissionAudit.some((event, i) =>
+      JSON.stringify(event) !== JSON.stringify(state.permissionAudit[i]));
+    const id = audit?.requestId || crypto.randomUUID();
+    state.permissionAudit.push({type: 'snapshot.import', id, actor: user.id, at: new Date().toISOString(),
+      historyReplaced, previousCount: previous.permissionAudit.length, incomingCount: state.permissionAudit.length});
+    if (audit) audit.historyReplaced = historyReplaced;
     store.save(db, state, {passwords});
     const revision = store.bump(db);
     const actor = state.users.find(item => item.id === user.id) || state.users.find(item => item.role === 'admin');
