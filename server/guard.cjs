@@ -563,9 +563,11 @@ function applyProjectList(state, user, presented, incoming, name, onWrite) {
   }
 }
 
-function checkMeeting(item) {
+function checkMeeting(item, {importing = false} = {}) {
   if (!item || typeof item !== 'object' || Array.isArray(item)) throw new HttpError(400, 'Некорректная коммуникация');
-  if (!Communications.validMeeting(item)) {
+  // Imported history is stored verbatim. present() hides incompatible URLs.
+  const historical = importing && (item.link == null || typeof item.link === 'string');
+  if (!historical && !Communications.validMeeting(item)) {
     throw new HttpError(400, 'Проверьте сервис и HTTPS-ссылку коммуникации ' + item.id);
   }
   delete item.linkUnavailable;

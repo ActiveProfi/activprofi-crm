@@ -11,7 +11,7 @@ function record(value) {
 }
 
 // Compare individual fields by stable ID so editing one item does not require
-// repairing unrelated historical data. Imports have no trusted previous value.
+// repairing unrelated historical data. Only local records supply previous values.
 function checkList(key, list, previous, check) {
   if (list === undefined || isDeepStrictEqual(list, previous)) return;
   if (!Array.isArray(list)) invalid(key);

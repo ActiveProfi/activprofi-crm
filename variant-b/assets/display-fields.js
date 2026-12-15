@@ -16,6 +16,10 @@
   }
 
   function paint(value) {
+    // Expand legacy CSS shorthand for rendering without rewriting the saved board.
+    if (typeof value === 'string' && /^#[a-f\d]{3}$/i.test(value)) {
+      return '#' + value.slice(1).replace(/./g, '$&$&');
+    }
     return typeof value === 'string' && /^(?:#[a-f\d]{6}|none)$/i.test(value) ? value : null;
   }
 

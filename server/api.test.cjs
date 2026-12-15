@@ -172,6 +172,21 @@ test('TC-01: legacy fields survive unrelated edits, including edits to the same 
   assert.deepEqual(saved.projects[0].mockup, project.mockup);
   assert.deepEqual(saved.projects[0].board, project.board);
   assert.deepEqual(saved.clients[0].decks, client.decks);
+  const dump = (await request(port, 'GET', '/api/migration/export', {cookie})).json;
+  const board = dump.state.projects[0].board;
+  Object.assign(board.objects[0], {color: '#aB0', fill: '#fff'});
+  const restore = () => request(port, 'POST', '/api/migration/import', {cookie, headers, body: dump});
+  assert.equal((await restore()).status, 200);
+  const restored = store.load(db);
+  assert.deepEqual(restored.projects[0].board, board);
+  assert.deepEqual(restored.projects[0].mockup, project.mockup);
+  assert.deepEqual(restored.clients[0].decks, client.decks);
+  const rendered = require('../variant-b/assets/display-fields.js').board(board).objects[0];
+  assert.equal(rendered.color, '#aaBB00');
+  assert.equal(rendered.fill, '#ffffff');
+  dump.state.clients[0].decks[0].version = 'different';
+  assert.equal((await restore()).status, 400);
+  assert.deepEqual(store.load(db), restored);
 });
 
 test('BS-01: reject NUL in identifiers and references before any write', async t => {
@@ -647,6 +662,13 @@ test('account block survives edits, password reset, old imports and restart', as
   original.state.users.push({...target(original.state), id: 'replacement'});
   assert.equal((await post(migration, original)).status, 409);
   original.state.users.pop();
+  const stale = structuredClone(original);
+  stale.state.users.find(item => item.login === 'admin').login = 'elena';
+  const restored = await post(migration, stale);
+  assert.equal(restored.status, 200);
+  assert.equal(restored.json.user.login, 'admin');
+  assert.equal(target(restored.json.state).accountDisabled, true);
+  assert.deepEqual(restored.json.temporaryPasswords, []);
   target(original.state).id = 'replacement';
   const conflict = await post(migration, original);
   assert.equal(conflict.status, 409, conflict.json.error);
@@ -1441,12 +1463,17 @@ test('TC-02: workspace, import and legacy meeting round trip', async t => {
   }
   saved.state.communications.push({...old,id:'bad'});
   assert.equal((await write(saved)).status,400);
-  const imported = await request(port,'POST','/api/migration/import',{cookie,headers,body:saved});
-  assert.equal(imported.status,400);
-  assert.match(imported.json.error,/bad/);
-  assert.equal(store.revision(db),saved.revision);
-  saved.state.communications.pop();
-  assert.deepEqual(await read(),saved);
+  const dump = (await request(port,'GET','/api/migration/export',{cookie})).json;
+  dump.state.communications.push({...old,id:'bad'}, {...old,id:'call',kind:'call'});
+  const imported = await request(port,'POST','/api/migration/import',{cookie,headers,body:dump});
+  assert.equal(imported.status,200);
+  for (const id of ['bad','call']) {
+    const row = imported.json.state.communications.find(item => item.id === id);
+    assert.equal(row.link,'');
+    assert.equal(row.linkUnavailable,true);
+  }
+  assert.deepEqual((await request(port,'GET','/api/migration/export',{cookie})).json.state.communications,
+    dump.state.communications);
 });
 
 test('TC-02: import and resave preserve distinct communication IDs and URL spelling', async t => {

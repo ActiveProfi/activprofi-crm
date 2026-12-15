@@ -267,6 +267,18 @@ function exportDump(db, user) {
   return {exportedAt: new Date().toISOString(), schema: 2, state};
 }
 
+function checkImportedFields(db, item, validate, lookup) {
+  try {
+    validate(item);
+  } catch (error) {
+    // Only the local row can establish that a legacy field is unchanged.
+    if (!(error instanceof HttpError) || error.status !== 400 || typeof item.id !== 'string') throw error;
+    const row = db.get(lookup, item.id);
+    if (!row) throw error;
+    validate(item, JSON.parse(row.data));
+  }
+}
+
 function importDump(db, requireActor, body) {
   function requireAdmin() {
     const user = requireActor();
@@ -275,13 +287,17 @@ function importDump(db, requireActor, body) {
   }
   requireAdmin();
   const state = normalizeDump(body);
-  for (const project of state.projects) displayFields.project(project);
-  for (const client of state.clients) displayFields.client(client);
   if (!Array.isArray(state.communications)) throw new HttpError(400, 'Некорректный список коммуникаций');
-  for (const item of state.communications) checkMeeting(item);
+  for (const item of state.communications) checkMeeting(item, {importing: true});
   let temporaryPasswords = [];
   const payload = db.transaction(() => {
     const user = requireAdmin();
+    for (const project of state.projects) {
+      checkImportedFields(db, project, displayFields.project, 'SELECT data FROM projects WHERE id = ?');
+    }
+    for (const client of state.clients) {
+      checkImportedFields(db, client, displayFields.client, 'SELECT data FROM clients WHERE id = ?');
+    }
     const hashes = new Map(db.all('SELECT id, password_hash, login, data FROM users').map(row => [row.id, row]));
     const blocked = new Map();
     for (const row of hashes.values()) {
@@ -292,7 +308,8 @@ function importDump(db, requireActor, body) {
       if (!incomingIds.has(id)) throw new HttpError(409, 'В выгрузке отсутствует заблокированный сотрудник');
     }
     for (const item of state.users) {
-      const owner = blocked.get(store.canonicalLogin(item.login));
+      // Existing IDs keep their local login below, even if the snapshot predates a rename.
+      const owner = blocked.get(store.canonicalLogin(hashes.get(item.id)?.login ?? item.login));
       if (owner !== undefined && owner !== item.id) throw new HttpError(409, 'Логин принадлежит заблокированной учётной записи');
     }
     const used = new Set();
