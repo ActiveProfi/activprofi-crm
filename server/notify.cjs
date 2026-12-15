@@ -115,7 +115,13 @@ function deliver(db, events) {
     const chat = db.get('SELECT chat_id FROM telegram_personal WHERE user_id = ?', event.userId)?.chat_id;
     if (!chat) continue;
     try {
-      const result = sender(chat, personalText.get(event.kind) || 'Новое уведомление в CRM');
+      const row = {kind: event.kind, ref_kind: event.refKind, ref_id: event.refId};
+      const visible = visibility(db, event.userId, [row]);
+      if (!visible) continue;
+      const text = personalText.has(event.kind) && visible(row)
+        ? event.title + (event.body ? '\n' + event.body : '')
+        : personalText.get(event.kind) || 'Новое уведомление в CRM';
+      const result = sender(chat, text);
       if (result && typeof result.catch === 'function') result.catch(() => {});
     } catch { /* без бота остаётся колокольчик */ }
   }
@@ -132,7 +138,7 @@ function visibility(db, userId, rows) {
   const state = require('./store.cjs').load(db);
   require('./guard.cjs').upgradeInPlace(state);
   const user = state.users.find(item => item.id === userId && !item.accountDisabled);
-  if (!user) return () => false;
+  if (!user) return null;
   const clients = new Set(M.visibleClients(state, user).map(item => item.id));
   const taskIds = new Set(rows.filter(row => row.ref_kind === 'task').map(row => row.ref_id));
   const tasks = M.visibleTasks({...state, tasks: state.tasks.filter(task => taskIds.has(task.id))}, user);
@@ -172,7 +178,7 @@ function list(db, userId) {
     unread: rows.filter(row => !row.read_at).length,
     items: rows.map(row => ({
       id: row.id, createdAt: row.created_at, readAt: row.read_at || '',
-      ...(visible(row)
+      ...(visible?.(row)
         ? {kind: row.kind, title: row.title, body: row.body, refKind: row.ref_kind, refId: row.ref_id}
         : {kind: '', title: 'Объект больше недоступен', body: '', refKind: '', refId: ''}),
     })),

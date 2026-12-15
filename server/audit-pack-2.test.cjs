@@ -100,7 +100,41 @@ function titles(list) {
   return (list?.items || []).map(item => item.title);
 }
 
-test('AE-05: bell rechecks client and task access, personal delivery uses fixed text', async t => {
+test('Telegram: исходный формат всех 18 типов личных уведомлений', async t => {
+  const app = await start({
+    host: '127.0.0.1', port: 0, databasePath: ':memory:',
+    seedDemo: true, seedPassword: 'demo-pass-1', adminLogin: 'admin', adminPassword: 'admin-pass-1',
+    telegramMock: true, telegramPoll: false, sipuniMock: true, sipuniSync: false,
+  });
+  t.after(() => app.close());
+  const {db} = app;
+  const state = require('./store.cjs').load(db);
+  const client = state.clients[0];
+  const task = state.tasks.find(item => item.projectId === '1');
+  db.run("INSERT INTO telegram_personal(user_id,chat_id) VALUES ('admin','901')");
+  db.run("INSERT INTO presale_requests(id,seq,client_id,data,created_at,updated_at) VALUES ('ps',1,?,'{}','','')", client.id);
+  db.run("INSERT INTO sipuni_unknown(phone,assignee) VALUES ('79991112233','admin')");
+  const events = [];
+  function add(refKind, refId, kinds) {
+    for (const kind of kinds) events.push({
+      userId: 'admin', kind, refKind, refId, title: 'Событие · ' + kind,
+      body: kind === 'presale-review' ? '' : 'Текст ' + kind + '\nСтрока 2',
+    });
+  }
+  add('client', client.id, ['sales-task', 'lead-assigned', 'upsell', 'mail-in']);
+  add('task', task.id, ['task-new', 'task-review', 'task-rework']);
+  add('project', '1', ['project-bare', 'project-mention']);
+  add('call', '79991112233', ['missed-call']);
+  add('presale', 'ps', ['presale-new', 'presale-answers', 'presale-questions', 'presale-estimate',
+    'presale-review', 'presale-chat', 'presale-mail', 'presale-mail-in']);
+  const sent = [];
+  notify.setSender(db, (...args) => sent.push(args));
+  notify.deliver(db, events);
+  assert.equal(sent.length, 18);
+  assert.deepEqual(sent, events.map(event => ['901', [event.title, event.body].filter(Boolean).join('\n')]));
+});
+
+test('AE-05: bell and personal Telegram recheck access at delivery', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-bell-'));
   const app = await start({
     host: '127.0.0.1', port: 0, databasePath: path.join(dir, 'crm.sqlite'),
@@ -123,7 +157,10 @@ test('AE-05: bell rechecks client and task access, personal delivery uses fixed 
   db.run("INSERT INTO telegram_personal(user_id,chat_id) VALUES ('anna','900')");
   const sent = [];
   notify.setSender(db, (...args) => sent.push(args));
+  state.users.find(user => user.id === 'anna').active = false;
+  store.save(db, state);
   notify.deliver(db, events);
+  assert.deepEqual(sent.splice(0), [['900', 'Private title\nPrivate body']]);
   client.ownerId = 'admin';
   task.assigneeId = 'lead';
   store.save(db, state);
@@ -138,12 +175,22 @@ test('AE-05: bell rechecks client and task access, personal delivery uses fixed 
     assert.equal(read.items[0].title, item.title);
     assert.equal(read.items[0].refId, '');
   }
-  assert.deepEqual(sent, [['900', 'Новая задача']]);
+  notify.deliver(db, events);
+  assert.deepEqual(sent.splice(0), [['900', 'Новая задача']]);
+  const code = notify.issueCode(db, 'anna');
+  assert.equal(notify.linkByCode(db, code, '902'), true);
+  assert.equal(notify.linkByCode(db, code, '903'), false);
+  db.run("INSERT INTO presale_requests(id,seq,client_id,data,created_at,updated_at) VALUES ('ps',1,?,'{}','','')", client.id);
+  notify.deliver(db, [{...events[1], kind: 'presale-mail-in', refKind: 'presale', refId: 'ps'}]);
+  assert.deepEqual(sent.splice(0), [['902', 'Ответ клиента по пресейлу']]);
+  db.run("INSERT INTO telegram_personal(user_id,chat_id) VALUES ('sales','901')");
   const call = notify.missedCall({dutyUserId: 'sales', phone: '+7 999 111-22-33'});
   db.run("INSERT INTO sipuni_unknown(phone,assignee) VALUES ('79991112233','sales')");
   notify.insert(db, [call]);
   assert.ok(notify.list(db, 'sales').items.some(item => item.refId === call.refId));
   db.run("UPDATE sipuni_unknown SET assignee = 'admin' WHERE phone = '79991112233'");
+  notify.deliver(db, [events[0], call]);
+  assert.deepEqual(sent.splice(0), [['901', 'Вам назначен лид'], ['901', 'Пропущенный звонок']]);
   assert.ok(!JSON.stringify(notify.list(db, 'sales')).includes(call.refId));
   notify.setSender(db, () => { throw Error('offline'); });
   notify.insert(db, [events[1]]);
@@ -153,6 +200,14 @@ test('AE-05: bell rechecks client and task access, personal delivery uses fixed 
   assert.equal(notify.list(db, 'sales').unread, 50);
   assert.equal(notify.markRead(db, 'sales', {all: true}).unread, 0);
   assert.equal(db.get("SELECT count(*) n FROM notifications WHERE user_id = 'sales' AND read_at = ''").n, 0);
+  const admin = await login(port, 'admin', 'admin-pass-1');
+  const result = await request(port, 'POST', '/api/employees/access', {
+    cookie: admin, body: {id: 'sales', accountDisabled: true, revision: store.revision(db)},
+  });
+  assert.equal(result.status, 200);
+  notify.setSender(db, (...args) => sent.push(args));
+  notify.deliver(db, [events[0]]);
+  assert.deepEqual(sent, []);
 });
 
 test('completion is the same for everyone and money splits by stage', () => {
@@ -265,8 +320,7 @@ test('bell, reviewer, time, balance, mailing preview and telegram link', async (
     assert.equal(again.status, 200, JSON.stringify(again.json));
     const sentAfter = app.telegram.memory.sent.filter(item => String(item.chat_id) === '900');
     assert.ok(sentAfter.some(item => item.text.includes('Готово')));
-    assert.equal(sentAfter.filter(item => item.text === 'Новая задача').length, 1);
-    assert.ok(!sentAfter.some(item => item.text.includes('Вторая задача')));
+    assert.equal(sentAfter.filter(item => item.text === 'Новая задача\nВторая задача').length, 1);
     const manual = await request(app.port, 'POST', '/api/notifications/telegram', {cookie: anna, body: {}});
     assert.equal(manual.json.linked, true);
     for (const id of [901, 902]) {
