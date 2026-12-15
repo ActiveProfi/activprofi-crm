@@ -359,6 +359,8 @@ function migrate(db) {
       linked_at TEXT NOT NULL DEFAULT ''
     );
   `);
+  // Retire legacy plaintext codes without changing active recipients.
+  db.run('UPDATE telegram_personal SET code = ? WHERE length(code) = 8', '');
   const notify = db.get('SELECT id FROM schema_migrations WHERE id = ?', '009-notify');
   if (!notify) db.run('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', '009-notify', new Date().toISOString());
   // Пресейл: заявки на технический аудит и внутренний чат по заявке.

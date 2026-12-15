@@ -644,8 +644,8 @@ async function route(req, res, db, cfg) {
   if (pathname === '/api/notifications/telegram' && method === 'POST') {
     const session = requireUser(db, req);
     const bot = telegramByDb.get(db);
-    notify.issueCode(db, session.user.id);
-    return send(res, 200, notify.linkStatus(db, session.user.id, bot?.botUsername?.() || ''));
+    const code = notify.issueCode(db, session.user.id);
+    return send(res, 200, notify.linkStatus(db, session.user.id, bot?.botUsername?.() || '', code));
   }
   if (pathname === '/api/tasks/time' && method === 'POST') {
     const session = requireUser(db, req);

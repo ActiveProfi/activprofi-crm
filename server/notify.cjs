@@ -185,9 +185,8 @@ function markRead(db, userId, body) {
   return list(db, userId);
 }
 
-function linkStatus(db, userId, botUsername) {
-  const row = db.get('SELECT chat_id, code FROM telegram_personal WHERE user_id = ?', userId);
-  const code = row?.code || '';
+function linkStatus(db, userId, botUsername, code = '') {
+  const row = db.get('SELECT chat_id FROM telegram_personal WHERE user_id = ?', userId);
   const username = String(botUsername || '').replace(/^@/, '');
   return {
     linked: Boolean(row?.chat_id),
@@ -198,22 +197,30 @@ function linkStatus(db, userId, botUsername) {
   };
 }
 
+function codeHash(code) {
+  return crypto.createHash('sha256').update(code).digest('hex');
+}
+
 function issueCode(db, userId) {
-  const code = crypto.randomBytes(4).toString('hex');
+  const code = crypto.randomBytes(16).toString('hex');
+  const stored = codeHash(code) + ':' + (Date.now() + 10 * 60 * 1000);
   const existing = db.get('SELECT chat_id, linked_at FROM telegram_personal WHERE user_id = ?', userId);
   db.run(
     'INSERT INTO telegram_personal (user_id, chat_id, code, linked_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET code = excluded.code',
-    userId, existing?.chat_id || '', code, existing?.linked_at || '',
+    userId, existing?.chat_id || '', stored, existing?.linked_at || '',
   );
   return code;
 }
 
 function linkByCode(db, code, chatId) {
   const value = String(code || '').trim();
-  const row = value ? db.get('SELECT user_id FROM telegram_personal WHERE code = ?', value) : undefined;
-  if (!row) return false;
-  db.run('UPDATE telegram_personal SET chat_id = ?, linked_at = ? WHERE user_id = ?', String(chatId), new Date().toISOString(), row.user_id);
-  return true;
+  if (!/^[a-f0-9]{32}$/.test(value)) return false;
+  return db.transaction(() => {
+    const row = db.get("SELECT user_id, code FROM telegram_personal WHERE code GLOB ?", codeHash(value) + ':*');
+    if (!row || !(Number(row.code.split(':')[1]) > Date.now())) return false;
+    db.run("UPDATE telegram_personal SET chat_id = ?, linked_at = ?, code = '' WHERE user_id = ?", String(chatId), new Date().toISOString(), row.user_id);
+    return true;
+  });
 }
 
 module.exports = {setSender, plan, missedCall, insert, deliver, publish, list, markRead, linkStatus, issueCode, linkByCode};

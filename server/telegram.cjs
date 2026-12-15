@@ -176,7 +176,7 @@ function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false, c
     const message = update.message || update.edited_message;
     if (message?.chat?.type === 'private') {
       const text = String(message.text || '').trim();
-      const code = (text.match(/^(?:\/start\s+)?([A-Za-z0-9]{6,16})$/) || [])[1];
+      const code = (text.match(/^(?:\/start\s+)?([a-f0-9]{32})$/) || [])[1];
       if (code && notify.linkByCode(db, code, message.chat.id)) {
         try {
           const result = call('sendMessage', {chat_id: message.chat.id, text: 'Готово. Уведомления из CRM будут приходить сюда.'});

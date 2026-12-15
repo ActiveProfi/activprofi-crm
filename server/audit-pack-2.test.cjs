@@ -8,6 +8,35 @@ const {start} = require('./app.cjs');
 const M = require('../variant-b/model.js');
 const notify = require('./notify.cjs');
 
+test('AE-06: migration, reissue, expiry and redemption preserve the current chat until success', t => {
+  const {openDatabase, migrate} = require('./db.cjs');
+  const db = openDatabase(':memory:');
+  t.after(() => db.raw.close());
+  migrate(db);
+  db.run("INSERT INTO telegram_personal VALUES ('anna', '900', 'deadbeef', 'before')");
+  const current = () => db.get("SELECT chat_id, linked_at, code FROM telegram_personal WHERE user_id = 'anna'");
+  migrate(db);
+  const before = {chat_id: '900', linked_at: 'before', code: ''};
+  assert.deepEqual(current(), before);
+  assert.equal(notify.linkByCode(db, 'deadbeef', 901), false);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const old = notify.issueCode(db, 'anna');
+  const fresh = notify.issueCode(db, 'anna');
+  assert.equal(current().code.includes(fresh), false);
+  assert.equal(notify.linkByCode(db, old, 901), false);
+  now += 600000;
+  assert.equal(notify.linkByCode(db, fresh, 901), false);
+  assert.deepEqual({...current(), code: ''}, before);
+  const next = notify.issueCode(db, 'anna');
+  migrate(db);
+  now += 599999;
+  assert.equal(notify.linkByCode(db, next, 902), true);
+  assert.equal(notify.linkByCode(db, next, 903), false);
+  assert.equal(current().chat_id, '902');
+  assert.equal(current().code, '');
+});
+
 function request(port, method, pathname, {body, cookie, headers, raw} = {}) {
   return new Promise((resolve, reject) => {
     const data = raw || (body === undefined ? null : Buffer.from(JSON.stringify(body)));
@@ -189,7 +218,8 @@ test('bell, reviewer, time, balance, mailing preview and telegram link', async (
     const link = await request(app.port, 'POST', '/api/notifications/telegram', {cookie: anna, body: {}});
     assert.equal(link.status, 200, JSON.stringify(link.json));
     assert.equal(link.json.bellOnly, false);
-    assert.ok(link.json.code);
+    assert.match(link.json.code, /^[a-f0-9]{32}$/);
+    assert.equal(link.json.url, 'https://t.me/' + link.json.bot + '?start=' + link.json.code);
     app.telegram.applyUpdate({update_id: 50, message: {message_id: 50, date: 1, chat: {id: 900, type: 'private'}, text: '/start ' + link.json.code}});
     const logged = await request(app.port, 'POST', '/api/tasks/time', {cookie: anna, body: {taskId: 'task-bell', hours: 2.5, date: '2026-11-27', comment: 'Макет'}});
     assert.equal(logged.status, 200, JSON.stringify(logged.json));
@@ -201,6 +231,12 @@ test('bell, reviewer, time, balance, mailing preview and telegram link', async (
     assert.ok(sentAfter.some(item => item.text.includes('Готово')));
     assert.equal(sentAfter.filter(item => item.text === 'Новая задача').length, 1);
     assert.ok(!sentAfter.some(item => item.text.includes('Вторая задача')));
+    const manual = await request(app.port, 'POST', '/api/notifications/telegram', {cookie: anna, body: {}});
+    assert.equal(manual.json.linked, true);
+    for (const id of [901, 902]) {
+      app.telegram.applyUpdate({update_id: id, message: {chat: {id, type: 'private'}, text: manual.json.code}});
+    }
+    assert.deepEqual(app.telegram.memory.sent.filter(x => x.text?.includes('Готово') && Number(x.chat_id) >= 901).map(x => String(x.chat_id)), ['901']);
     const local = await request(app.port, 'GET', '/api/notifications', {cookie: anna});
     assert.ok(local.json.items.some(item => item.refId === 'task-bell-2' && item.body === 'Вторая задача'));
 
