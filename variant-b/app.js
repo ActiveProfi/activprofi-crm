@@ -71,7 +71,7 @@ function readDraftForm(form){const values={},boxes={};if(!form)return values;for
 function writeDraftForm(form,values){if(!form||!values)return;for(const el of form.elements){if(!el.name||!(el.name in values)||el.type==='file'||el.type==='password')continue;if(el.type==='checkbox'){const list=Array.isArray(values[el.name])?values[el.name]:[values[el.name]];el.checked=list.map(String).includes(String(el.value))}else if(el.type==='radio')el.checked=String(el.value)===String(values[el.name]);else el.value=values[el.name]}}
 function saveModalDraft(form,ensure=false){if(!activeDraft()||!form?.dataset.draftId||form.dataset.draftDone||form.draftGeneration!==draftGeneration)return;
   const id=form.dataset.draftId,storage=draftStore(),values=readDraftForm(form);
-  // Закрытие без правок не продлевает срок и не возвращает удалённую запись.
+  // Закрытие без правок не возвращает удалённую запись.
   if((!ensure||form.draftRecord)&&form.lastValues===JSON.stringify(values))return;
   if(form.draftRecord&&!CRMDraft.readDraft(storage,userId,id)){form.dataset.draftDone='1';return}
   const record=CRMDraft.rememberDraft(storage,userId,id,values,draftGeneration);
@@ -80,7 +80,7 @@ function saveModalDraft(form,ensure=false){if(!activeDraft()||!form?.dataset.dra
     form.lastValues=JSON.stringify(values);
   }
 }
-function bindModalDraft(form){if(!form?.dataset.draftId||!activeDraft())return;form.draftGeneration=draftGeneration;const saved=CRMDraft.readDraft(draftStore(),u().id,form.dataset.draftId);if(saved)writeDraftForm(form,saved.values);form.draftRecord=saved;form.lastValues=JSON.stringify(readDraftForm(form));if(form.dataset.draftBound)return;form.dataset.draftBound='1';if(saved){const note=document.createElement('p');note.className='hint draft-note';note.innerHTML='Черновик восстановлен. Хранится в этом браузере 7 суток с последнего изменения или до выхода из CRM. Пароль не сохраняется. <button type="button" class="link" data-action="clear-draft">Очистить черновик</button>';const actions=form.querySelector('.dialog-actions');form.insertBefore(note,actions)}const keep=()=>saveModalDraft(form);form.addEventListener('input',keep);form.addEventListener('change',keep)}
+function bindModalDraft(form){if(!form?.dataset.draftId||!activeDraft())return;form.draftGeneration=draftGeneration;const saved=CRMDraft.readDraft(draftStore(),u().id,form.dataset.draftId);if(saved)writeDraftForm(form,saved.values);form.draftRecord=saved;form.lastValues=JSON.stringify(readDraftForm(form));if(form.dataset.draftBound)return;form.dataset.draftBound='1';if(saved){const note=document.createElement('p');note.className='hint draft-note';note.innerHTML='Черновик восстановлен. Он хранится в этом браузере, пароль в него не записывается. <button type="button" class="link" data-action="clear-draft">Очистить черновик</button>';const actions=form.querySelector('.dialog-actions');form.insertBefore(note,actions)}const keep=()=>saveModalDraft(form);form.addEventListener('input',keep);form.addEventListener('change',keep)}
 function projectDraftId(id){return id?'project:'+id:'project:new'}
 function projectReturnKey(){return 'activprofi-draft-return:'+(u()?.id||'')}
 function projectReturnId(){try{const raw=localStorage.getItem(projectReturnKey());if(!raw||!raw.startsWith('project:'))return null;return raw==='project:new'?'':raw.slice(8)}catch{return null}}

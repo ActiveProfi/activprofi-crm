@@ -28,15 +28,15 @@ test('Broken draft text does not throw',()=>{
   assert.equal(D.readDraft(storage,'admin','task:new'),null);
 });
 
-test('A-16: legacy fields are filtered without extending seven days',t=>{
+test('A-16: legacy fields are filtered without changing the original date',t=>{
   const storage=memory(),form='client:new',key=D.draftKey('a',form);
-  const now=Date.now(),ttl=7*86400000;
+  const now=Date.now();
   t.mock.method(Date,'now',()=>now);
-  const at=new Date(now-ttl+1).toISOString();
+  const at=new Date(now-365*86400000).toISOString();
   storage.setItem(key,JSON.stringify({form,at,values:{phone:'123',extra:'x',password:'x'}}));
   assert.deepEqual(D.readDraft(storage,'a',form),{form,at,values:{phone:'123'}});
   assert.deepEqual(JSON.parse(storage.getItem(key)).values,{phone:'123'});
-  for(const date of [now-ttl,now+1,null,'bad',undefined]){
+  for(const date of [now+1,null,'bad',undefined]){
     storage.setItem(key,JSON.stringify({form,at:typeof date==='number'?new Date(date).toISOString():date,values:{name:'x'}}));
     assert.equal(D.readDraft(storage,'a',form),null);
     assert.equal(storage.getItem(key),null);
@@ -52,20 +52,20 @@ test('A-16: scoped logout and stale writers after login',()=>{
   assert.ok(g);
   assert.equal(g,D.begin(s,'a'));
   for(const id of ['a','aa']){
-    for(const form of ['project:new','task:5','client:12'])D.rememberDraft(s,id,form,{description:'ok',extra:'no'});
+    for(const form of ['project:new','task:5','client:12'])D.rememberDraft(s,id,form,{description:id,extra:'no'});
     s.setItem('activprofi-draft-return:'+id,'project:new');
   }
   s.setItem('activprofi-draft:a:other:1','keep');
   D.sweep(s,'a',true);
   D.sweep(s,'a',true);
-  assert.equal(s.length,5);
+  assert.equal(s.length,9);
   assert.equal(s.getItem('activprofi-draft:a:other:1'),'keep');
   assert.equal(s.getItem('activprofi-draft-return:aa'),'project:new');
   assert.notEqual(D.begin(s,'a'),g);
   for(const form of ['project:new','task:5','client:12']){
     assert.equal(D.rememberDraft(s,'a',form,{description:'late'},g),null);
-    assert.equal(D.readDraft(s,'a',form),null);
-    assert.deepEqual(D.readDraft(s,'aa',form).values,{description:'ok'});
+    assert.deepEqual(D.readDraft(s,'a',form).values,{description:'a'});
+    assert.deepEqual(D.readDraft(s,'aa',form).values,{description:'aa'});
   }
 });
 test('A-16: logout concurrent with write cannot resurrect values',()=>{
@@ -74,14 +74,15 @@ test('A-16: logout concurrent with write cannot resurrect values',()=>{
   assert.equal(D.rememberDraft(s,'a','task:new',{title:'late'},g),null);
   assert.equal(s.length,0);
 });
-test('A-16: startup removes malformed and expired drafts and matching marker',()=>{
+test('A-16: startup removes malformed drafts and matching marker but retains old drafts',()=>{
   const s=shared(),form='project:1';
-  s.setItem('activprofi-draft-return:a',form);
+  s.setItem('activprofi-draft-return:a','task:new');
   s.setItem(D.draftKey('a',form),JSON.stringify({form,at:new Date(0).toISOString(),values:{title:'old'}}));
   s.setItem(D.draftKey('a','task:new'),'{');
   D.rememberDraft(s,'a','client:new',{name:'fresh'});
   D.sweep(s,'a');
-  assert.equal(s.length,1);
+  assert.equal(s.length,2);
+  assert.equal(D.readDraft(s,'a',form).values.title,'old');
   assert.equal(D.readDraft(s,'a','client:new').values.name,'fresh');
 });
 test('A-16: unavailable storage and quota do not throw',()=>{
@@ -109,7 +110,7 @@ test('A-16: either owner of a colliding key keeps their record',()=>{
     assert.equal(s.getItem(key),raw);
     assert.equal(D.readDraft(s,...owner).values.name,'original');
     D.sweep(s,owner[0],true);
-    assert.equal(s.getItem(key),null);
+    assert.equal(s.getItem(key),raw);
   }
 });
 test('A-16: malformed ambiguous key survives either logout and write',()=>{
@@ -144,6 +145,47 @@ test('A-16: line breaks in object IDs survive draft round-trip and legacy logout
     assert.deepEqual(D.readDraft(s,'a',form),saved);
     s.setItem(key,JSON.stringify({form,values:{name:'legacy'},at:new Date().toISOString()}));
     D.sweep(s,'a',true);
-    assert.equal(s.getItem(key),null);
+    assert.equal(D.readDraft(s,'a',form).values.name,'legacy');
+  }
+});
+
+test('Logout during autosave preserves the previous draft',()=>{
+  const s=shared(),g=D.begin(s,'a'),put=s.setItem;
+  const saved=D.rememberDraft(s,'a','task:new',{title:'before'},g);
+  s.setItem=(key,value)=>{D.sweep(s,'a',true);put(key,value)};
+  assert.equal(D.rememberDraft(s,'a','task:new',{title:'late'},g),null);
+  assert.deepEqual(D.readDraft(s,'a','task:new'),saved);
+});
+test('A paused autosave cannot roll back a fresh draft after re-login',()=>{
+  const s=shared(),g=D.begin(s,'a'),form='task:new',key=D.draftKey('a',form);
+  D.rememberDraft(s,'a',form,{title:'before'},g);
+  const get=s.getItem;
+  let fresh;
+  s.getItem=k=>{
+    const value=get(k);
+    if(k===key){
+      s.getItem=get;
+      D.sweep(s,'a',true);
+      fresh=D.rememberDraft(s,'a',form,{title:'fresh'},D.begin(s,'a'));
+    }
+    return value;
+  };
+  assert.equal(D.rememberDraft(s,'a',form,{title:'late'},g),null);
+  assert.equal(fresh.values.title,'fresh');
+  assert.deepEqual(D.readDraft(s,'a',form),fresh);
+});
+test('Drafts remain editable after long breaks and re-login',()=>{
+  for(const days of [7,30,365]){
+    for(const form of ['client:new','project:1','task:new']){
+      const s=shared(),at=new Date(Date.now()-days*86400000).toISOString();
+      D.begin(s,'a');
+      s.setItem(D.draftKey('a',form),JSON.stringify({form,at,values:{description:'first'}}));
+      D.sweep(s,'a',true);
+      const g=D.begin(s,'a');
+      D.sweep(s,'a');
+      assert.equal(D.readDraft(s,'a',form).values.description,'first');
+      D.rememberDraft(s,'a',form,{description:'edited'},g);
+      assert.equal(D.readDraft(s,'a',form).values.description,'edited');
+    }
   }
 });

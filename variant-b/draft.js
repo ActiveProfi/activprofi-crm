@@ -51,10 +51,16 @@ function rememberDraft(storage,userId,form,values,generation){
   const record={form,values:clean,at:new Date().toISOString()};
   const key=draftKey(userId,form),raw=JSON.stringify(record);
   try{
-    if(!ownsDraft(storage.getItem(key),userId,form))return null;
+    const previous=storage.getItem(key);
+    if(!ownsDraft(previous,userId,form))return null;
+    // Пока вкладка читала прежнюю запись, пользователь мог выйти и войти заново.
+    if(generation!==undefined&&!current(storage,userId,generation))return null;
     storage.setItem(key,raw);
     if(generation!==undefined&&!current(storage,userId,generation)){
-      if(storage.getItem(key)===raw)storage.removeItem(key);
+      if(storage.getItem(key)===raw){
+        if(previous===null)storage.removeItem(key);
+        else storage.setItem(key,previous);
+      }
       return null;
     }
     return record;
@@ -68,16 +74,14 @@ function readDraft(storage,userId,form){
   if(raw===null||!ownsDraft(raw,userId,form))return null;
   try{data=JSON.parse(raw)}catch{}
   const at=Date.parse(data?.at),age=Date.now()-at;
-  if(data?.form===form&&age>=0&&age<7*86400000&&new Date(at).toISOString()===data.at){
+  if(data?.form===form&&age>=0&&new Date(at).toISOString()===data.at){
     const values=filtered(form,data.values);
     if(!draftIsEmpty(values)){
       const record={form,values,at:data.at};
       const clean=JSON.stringify(record);
       if(clean!==raw){
         try{
-          const generation=storage.getItem(generationKey(userId));
           if(storage.getItem(key)===raw)storage.setItem(key,clean);
-          if(generation!==storage.getItem(generationKey(userId))&&storage.getItem(key)===clean)storage.removeItem(key);
         }catch{}
       }
       return record;
@@ -113,16 +117,14 @@ function sweep(storage,id,logout=false){
   if(!storage||!id)return;
   const prefix=draftKey(id,'');
   try{
-    if(logout)storage.removeItem(generationKey(id));
+    if(logout)return storage.removeItem(generationKey(id));
     const keys=Array.from({length:storage.length},(_,i)=>storage.key(i));
     for(const key of keys){
       if(!key?.startsWith(prefix))continue;
       const form=key.slice(prefix.length);
       if(!allowed(form))continue;
-      if(logout)forgetDraft(storage,id,form);
-      else readDraft(storage,id,form);
+      readDraft(storage,id,form);
     }
-    if(logout)storage.removeItem('activprofi-draft-return:'+id);
   }catch{}
 }
 const api={draftKey,isSecret,scrubDraft,draftIsEmpty,rememberDraft,readDraft,forgetDraft,begin,current,generationKey,sweep};
