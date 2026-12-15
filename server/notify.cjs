@@ -131,7 +131,7 @@ function visibility(db, userId, rows) {
   const {M, Leads} = require('./models.cjs');
   const state = require('./store.cjs').load(db);
   require('./guard.cjs').upgradeInPlace(state);
-  const user = state.users.find(item => item.id === userId && item.active !== false);
+  const user = state.users.find(item => item.id === userId && !item.accountDisabled);
   if (!user) return () => false;
   const clients = new Set(M.visibleClients(state, user).map(item => item.id));
   const taskIds = new Set(rows.filter(row => row.ref_kind === 'task').map(row => row.ref_id));

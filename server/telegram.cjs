@@ -387,7 +387,7 @@ function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false, c
     const id = String(chatId || '');
     db.transaction(() => {
       const snapshot = state();
-      const actor = snapshot.users.find(u => u.id === user.id && u.active !== false);
+      const actor = snapshot.users.find(u => u.id === user.id && !u.accountDisabled);
       if (!actor) throw new HttpError(401, 'Нужно войти');
       const chat = chatById(id);
       if (!chat) throw new HttpError(404, 'Группа ещё не видна боту');

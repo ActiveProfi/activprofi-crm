@@ -116,6 +116,26 @@ function mockFetch(answers, calls, pageCalls = []) {
   };
 }
 
+test('Вне распределения: менеджер работает с КП своей сделки', async t => {
+  const app = await boot([modelAnswer()], []);
+  t.after(() => app.close());
+  const cookie = await login(app.port, 'elena', 'demo-pass-1');
+  const store = require('./store.cjs');
+  const state = store.load(app.db);
+  state.users.find(u => u.login === 'elena').active = false;
+  store.save(app.db, state);
+  const body = {clientId: '4', expectedProjectId: ''};
+  const read = () => request(app.port, 'GET', '/api/kp/inputs?clientId=4', {cookie});
+  assert.equal((await read()).status, 200);
+  assert.equal((await request(app.port, 'PUT', '/api/kp/inputs', {cookie, body: {...body, comment: 'Нужен бот'}})).status, 200);
+  const file = {...body, role: 'tz', name: 'task.txt', data: Buffer.from('Бот для записи клиентов').toString('base64')};
+  assert.equal((await request(app.port, 'POST', '/api/kp/inputs/file', {cookie, body: file})).status, 200);
+  const {inputs} = (await read()).json;
+  assert.equal(inputs.comment, 'Нужен бот');
+  assert.equal(inputs.tz.name, file.name);
+  assert.ok((await runAgent(app.port, cookie, {...body, selected: [{code: 'P01'}]})).result.draft);
+});
+
 async function waitJob(port, cookie, jobId) {
   for (let i = 0; i < 100; i++) {
     const got = await request(port, 'GET', '/api/kp/agent/' + jobId, {cookie});

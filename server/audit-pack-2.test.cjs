@@ -60,6 +60,42 @@ async function login(port, loginName, password) {
   return response.cookie[0].split(';')[0];
 }
 
+test('Вне распределения: история уведомлений и привязка групп', async t => {
+  const app = await start({
+    host: '127.0.0.1', port: 0, databasePath: ':memory:',
+    seedDemo: true, seedPassword: 'demo-pass-1', adminLogin: 'admin', adminPassword: 'admin-pass-1',
+    sessionDays: 2, cookieSecure: false, telegramMock: true, telegramPoll: false, sipuniMock: true, sipuniSync: false,
+  });
+  t.after(() => app.close());
+  const {db, port} = app;
+  const store = require('./store.cjs');
+  const state = store.load(db);
+  const task = state.tasks.find(item => item.assigneeId === 'anna' && item.projectId === '1');
+  const anna = await login(port, 'anna', 'demo-pass-1');
+  const admin = await login(port, 'admin', 'admin-pass-1');
+  const lead = await login(port, 'maria', 'demo-pass-1');
+  notify.insert(db, [{userId: 'anna', kind: 'task-new', refKind: 'task', refId: task.id, title: 'Задача', body: task.title}]);
+  const bell = async () => (await request(port, 'GET', '/api/notifications', {cookie: anna})).json;
+  const before = await bell();
+  assert.equal(before.items[0].refId, task.id);
+  for (const user of state.users) {
+    if (['anna', 'admin', 'maria'].includes(user.login)) user.active = false;
+  }
+  store.save(db, state);
+  await t.test('Содержание и переход к задаче сохранены', async () => {
+    assert.deepEqual(await bell(), before);
+  });
+  await t.test('Администратор и руководитель привязывают свободные группы', async () => {
+    for (const [cookie, chatId, scope] of [[admin, '-991', 'team'], [lead, '-992', 'project']]) {
+      db.run("INSERT INTO telegram_chats (chat_id,title,username,chat_type,updated_at) VALUES (?, 'CRM', '', 'supergroup', ?)", chatId, new Date().toISOString());
+      const body = {chatId, scope, projectId: scope === 'project' ? '1' : ''};
+      const result = await request(port, 'POST', '/api/telegram/link', {cookie, body});
+      assert.equal(result.status, 200, JSON.stringify(result.json));
+      assert.equal(db.get('SELECT scope FROM telegram_links WHERE chat_id = ?', chatId).scope, scope);
+    }
+  });
+});
+
 function titles(list) {
   return (list?.items || []).map(item => item.title);
 }

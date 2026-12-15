@@ -31,7 +31,7 @@ function checkProject(project, expectedId) {
 
 function access(state, user, clientId) {
   const actor = state.users.find(item => item.id === user.id);
-  if (!actor || actor.active === false || !ALLOWED_ROLES.has(actor.role)) throw new HttpError(403, 'Агент КП доступен администратору и менеджеру по продажам');
+  if (!actor || actor.accountDisabled === true || !ALLOWED_ROLES.has(actor.role)) throw new HttpError(403, 'Агент КП доступен администратору и менеджеру по продажам');
   const client = state.clients.find(item => item.id === String(clientId || ''));
   if (!client || !M.canClient(state, actor, client)) throw new HttpError(403, 'Это не ваша сделка');
   const project = accessibleProject(state, actor, client);
