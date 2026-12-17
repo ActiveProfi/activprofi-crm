@@ -23,6 +23,7 @@ const {assertExposure, clientIp, cookieIsSecure} = require('./exposure.cjs');
 const {createLoginGuard, LOCK_MESSAGE} = require('./login-guard.cjs');
 const notify = require('./notify.cjs');
 const presale = require('./presale.cjs');
+const telemost = require('./telemost.cjs');
 const projectChat = require('./project-chat.cjs');
 const tgGroup = require('./tg-group.cjs');
 const employees = require('./employees.cjs');
@@ -38,6 +39,7 @@ function presaleCtx(db, cfg) {
     inbox: inboxByDb.get(db),
     telemostToken: cfg.telemostToken || '',
     telemostFetch: cfg.telemostFetch,
+    telemostCohosts: cfg.telemostCohosts,
     telegram: telegramByDb.get(db),
     cfg,
   };
@@ -375,7 +377,7 @@ async function route(req, res, db, cfg) {
 
   if (pathname === '/api/workspace' && method === 'GET') {
     const session = requireUser(db, req);
-    return send(res, 200, workspacePayload(db, session.user));
+    return send(res, 200, {...workspacePayload(db, session.user), telemostConfigured: Boolean(cfg.telemostToken)});
   }
 
   if (pathname === '/api/records' && method === 'POST') {
@@ -1002,6 +1004,12 @@ async function route(req, res, db, cfg) {
     if (!inbox || !inbox.settings.configured) throw new HttpError(400, 'Приём писем не подключён: на сервере не задан IMAP_HOST');
     try { await inbox.pollOnce(); } catch (error) { throw new HttpError(502, String(error?.message || 'Почта не ответила')); }
     return send(res, 200, {status: inbox.status()});
+  }
+  const meeting = pathname.match(/^\/api\/clients\/([^/]+)\/telemost$/);
+  if (meeting && method === 'POST') {
+    const session = requireUser(db, req);
+    const input = await readJson(req, 16 * 1024);
+    return send(res, 200, await telemost.deal(db, session.user, decodeURIComponent(meeting[1]), input, cfg));
   }
   const presaleMatch = pathname.match(/^\/api\/presale\/requests\/([^/]+)(?:\/(chat|mail|telemost|ai-check|telegram))?$/);
   if (presaleMatch) {

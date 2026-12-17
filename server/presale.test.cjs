@@ -140,7 +140,7 @@ function mail(from, subject, text) {
 
 async function boot(extra = {}) {
   const {dir, databasePath} = baseDb();
-  const app = await start({host: '127.0.0.1', port: 0, databasePath, seedDemo: false, adminLogin: 'admin', adminPassword: 'admin-pass-1', adminName: 'Админ', sessionDays: 2, cookieSecure: false, telegramMock: true, telegramPoll: false, telegramBotToken: '', imapPoll: false, imapEnv: {}, smtp: {}, ...extra});
+  const app = await start({host: '127.0.0.1', port: 0, databasePath, seedDemo: false, adminLogin: 'admin', adminPassword: 'admin-pass-1', adminName: 'Админ', sessionDays: 2, cookieSecure: false, telegramMock: true, telegramPoll: false, telegramBotToken: '', imapPoll: false, imapEnv: {}, smtp: {}, telemostToken: '', telemostCohosts: '', ...extra});
   return {app, dir};
 }
 
@@ -476,7 +476,11 @@ test('Telemost meeting is created by API only with a token; mail parser keeps on
     assert.equal(calls[0].url, 'https://cloud-api.yandex.net/v1/telemost-api/conferences');
     assert.equal(JSON.parse(calls[0].options.body).is_auto_cloud_recording_enabled, true);
     assert.equal(calls[0].options.headers.Authorization, 'OAuth test-token');
+    assert.equal((await request(app.port, 'POST', '/api/presale/requests/' + id + '/telemost', {cookie: sales})).status, 409);
+    assert.equal(calls.length, 1);
     for (refusal of [400, 402, 403]) {
+      const cleared = await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie:sales, body:{meetingLink:''}});
+      assert.equal(cleared.status, 200);
       calls.length = 0;
       const retry = await request(app.port, 'POST', '/api/presale/requests/' + id + '/telemost', {cookie: sales});
       assert.equal(retry.status, 200);
@@ -494,6 +498,11 @@ test('Telemost meeting is created by API only with a token; mail parser keeps on
     const res = await request(plain.app.port, 'POST', '/api/presale/requests/' + created.json.request.id + '/telemost', {cookie: sales});
     assert.equal(res.status, 400);
     assert.match(res.json.error, /TELEMOST_OAUTH_TOKEN/);
+    const manual = await request(plain.app.port, 'POST', '/api/clients/anna/telemost', {
+      cookie:sales, body:{link:'https://telemost.yandex.ru/j/321'},
+    });
+    assert.equal(manual.status, 200);
+    assert.ok(manual.json.state.communications.some(item => item.link === 'https://telemost.yandex.ru/j/321'));
   } finally {
     await plain.app.close();
     fs.rmSync(plain.dir, {recursive: true, force: true});
@@ -664,4 +673,69 @@ test('TC-02: preserve URL spelling and distinguish requests sharing a room', asy
   const empty = await create('anna','');
   assert.ok(empty);
   assert.equal(store.revision(db),initial+4);
+});
+
+test('Telemost deal: manual and automated meetings, permissions and parallel requests', async t => {
+  const calls = [];
+  let release, started;
+  const waiting = new Promise(resolve => { started = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  const {app, dir} = await boot({telemostToken: 'fake-oauth', telemostCohosts: '{"sales":"manager@example.test"}',
+    telemostFetch: async (url, opts) => {
+      calls.push({url, opts});
+      started();
+      await blocked;
+      return {ok: true, status: 201, json: async () => ({join_url: 'https://telemost.yandex.ru/j/123'})};
+    }});
+  t.after(async () => { release(); await app.close(); fs.rmSync(dir, {recursive: true, force: true}); });
+  const sales = await login(app.port, 'elena', 'elena-pass-1');
+  const ps = await login(app.port, 'petr', 'petr-pass-1');
+  const post = (body, cookie = sales) => request(app.port, 'POST', '/api/clients/anna/telemost', {cookie, body});
+  assert.equal((await post({}, ps)).status, 403);
+  assert.equal((await post({link:'https://example.test/'})).status, 400);
+  const a = post({});
+  await Promise.race([waiting, a]);
+  assert.equal(calls.length, 1);
+  assert.equal((await post({})).status, 409);
+  release();
+  const result = await a;
+  assert.equal(result.status, 200, JSON.stringify(result.json.error));
+  assert.equal(JSON.stringify(result.json).includes('fake-oauth'), false);
+  assert.equal(calls[0].opts.redirect, 'error');
+  assert.deepEqual(JSON.parse(calls[0].opts.body), {waiting_room_level:'PUBLIC', is_auto_cloud_recording_enabled:false, cohosts:[{email:'manager@example.test'}]});
+  assert.equal((await post({})).status, 409);
+  const ws = await request(app.port, 'GET', '/api/workspace', {cookie:sales});
+  assert.equal(ws.json.telemostConfigured, true);
+  const rows = ws.json.state.communications.filter(row => row.provider === 'telemost');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].link, 'https://telemost.yandex.ru/j/123');
+  assert.equal(rows[0].entityId, 'anna');
+  assert.equal((await post({previousId:rows[0].id, link:'https://telemost.360.yandex.ru/j/456'})).status, 200);
+  const state = store.load(app.db);
+  state.users.find(item => item.id === 'sales').permissionOverrides = {'comm.client':false};
+  store.save(app.db, state);
+  const denied = await request(app.port, 'POST', '/api/clients/olga/telemost', {cookie:sales, body:{}});
+  assert.equal(denied.status, 403);
+  assert.equal(calls.length, 1);
+});
+
+test('Telemost provider errors never expose credentials or retry a deal', async () => {
+  const {createRoom, once} = require('./telemost.cjs');
+  for (const status of [401, 403, 429, 500, 201, 0]) {
+    let count = 0;
+    const ctx = {telemostToken:'fake-only', telemostFetch: async () => {
+      count++;
+      if (!status) throw Error('timeout fake-only');
+      return {status, ok:status === 201, json:async () => ({join_url:'https://example.test/fake-only'})};
+    }};
+    await assert.rejects(createRoom(ctx), e => e.status === 502 && !e.message.includes('fake-only'));
+    assert.equal(count, 1);
+  }
+  await assert.rejects(createRoom({}), e => e.status === 400);
+  const db = {};
+  let calls = 0;
+  const create = async () => {calls++; return 'link';};
+  await assert.rejects(once(db, 'test', create, () => { throw Error('disk'); }), e => e.status === 503);
+  assert.equal(await once(db, 'test', create, link => link), 'link');
+  assert.equal(calls, 1);
 });

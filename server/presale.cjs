@@ -1,3 +1,4 @@
+const telemost = require('./telemost.cjs');
 // Пресейл: заявки на первичный технический аудит, ЛК пресейла, чек-листы, вопросы клиенту, оценка и табель.
 // Регламент пресейла (ред. 1 от 07.12.2026). Заявки хранятся в своей таблице, а не в общем снимке CRM:
 // пресейл видит только назначенные ему заявки и урезанную карточку клиента, без телефонов, цен и КП.
@@ -691,31 +692,25 @@ function ingestMail(db, message) {
 
 // Встреча в Яндекс Телемосте через API (нужен OAuth-токен с правом telemost-api:conferences.create).
 async function createTelemost(db, user, id, ctx = {}) {
-  const {state, actor} = snapshot(db, user);
-  const request = getRequest(db, id);
-  const rights = assertSee(state, actor, request);
-  if (!rights.manage) throw new HttpError(403, 'Встречу создаёт менеджер или администратор');
-  if (!ctx.telemostToken) throw new HttpError(400, 'Создание встречи из CRM не подключено: на сервере нет TELEMOST_OAUTH_TOKEN. Пока создайте встречу в Телемосте и вставьте ссылку в заявку.');
-  const fetchImpl = ctx.telemostFetch || globalThis.fetch;
-  const call = async body => {
-    let response;
-    try {
-      response = await fetchImpl('https://cloud-api.yandex.net/v1/telemost-api/conferences', {method: 'POST', headers: {Authorization: 'OAuth ' + ctx.telemostToken, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
-    } catch {
-      throw new HttpError(502, 'Нет связи с Телемостом');
-    }
-    const data = await response.json().catch(() => ({}));
-    return {ok: response.ok, status: response.status, data};
+  const check = () => {
+    const {state, actor} = snapshot(db, user);
+    const request = getRequest(db, id);
+    const rights = assertSee(state, actor, request);
+    if (!rights.manage) throw new HttpError(403, 'Встречу создаёт менеджер или администратор');
+    if (!rights.open || request.meetingLink) throw new HttpError(409, 'Заявка закрыта или ссылка уже сохранена. Обновите заявку.');
+    return request;
   };
-  const wantRecord = request.recordingConsent === 'yes';
-  let answer = await call({waiting_room_level: 'PUBLIC', ...(wantRecord ? {is_auto_cloud_recording_enabled: true} : {})});
-  if (!answer.ok && wantRecord && [400, 402, 403].includes(answer.status)) answer = await call({waiting_room_level: 'PUBLIC'});
-  if (!answer.ok || !answer.data?.join_url) {
-    if (answer.status === 401) throw new HttpError(502, 'Телемост не принял токен TELEMOST_OAUTH_TOKEN (истёк или без права telemost-api:conferences.create)');
-    throw new HttpError(502, 'Телемост не создал встречу (код ' + answer.status + ')');
-  }
-  const link = cleanLink(answer.data.join_url);
-  return update(db, user, id, {meetingLink: link}, ctx);
+  const request = check();
+  const key = JSON.stringify(['presale', id, request.managerId, request.recordingConsent]);
+  return telemost.once(db, key,
+    () => telemost.createRoom(ctx, request.managerId, request.recordingConsent === 'yes'),
+    link => {
+      const fresh = check();
+      if (fresh.managerId !== request.managerId || fresh.recordingConsent !== request.recordingConsent) {
+        throw new HttpError(409, 'Параметры заявки изменились. Проверьте встречу в Телемосте.');
+      }
+      return update(db, user, id, {meetingLink: link}, ctx);
+    });
 }
 
 // ИИ-агент по заметкам и расшифровке встречи отмечает вопросы чек-листа, на которые прозвучал ответ.

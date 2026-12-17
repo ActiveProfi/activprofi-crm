@@ -17,3 +17,35 @@ test('TC-02: shared meeting contract', () => {
   assert.equal(C.validMeeting({kind:'meeting',provider:'zoom',link:''}),true);
   assert.equal(C.validMeeting({kind:'meeting',provider:'other'}),false);
 });
+
+test('Telemost deal panel: role, manual fallback, open and copy, preserve earlier meetings', async () => {
+  const state = fixture();
+  const client = state.clients.find(item => item.id === '1');
+  let actor = state.users.find(item => item.id === 'sales');
+  let copied, submit, posted;
+  const box = {
+    state, u: () => actor, M, Communications:C, selected:client.id, userId:actor.id,
+    fmt: () => 'today', esc:String, action:label => label, toast() {},
+    navigator:{clipboard:{writeText:async text => {copied = text;}}},
+    modal(title, body, label, save) {submit = save;},
+    presaleApi:async (url, opts) => {posted = {url, ...opts.body};return {user:actor, state};},
+    recordChanges:() => ({changes:[],other:false}), adoptWorkspace() {},
+  };
+  vm.runInNewContext(fs.readFileSync(__dirname+'/assets/communications-ui.js','utf8'),box);
+  assert.match(box.telemostPanel(client), /Добавить ссылку вручную/);
+  assert.doesNotMatch(box.telemostPanel(client), /Создать встречу/);
+  vm.runInNewContext('telemostConfigured=true', box);
+  assert.match(box.telemostPanel(client), /Создать встречу/);
+  const input = {entityType:'client', entityId:client.id, kind:'meeting', provider:'telemost', title:'Встреча'};
+  for (const n of [1,2]) C.prepare(state, actor, {...input,link:'https://telemost.yandex.ru/j/'+n});
+  assert.match(box.telemostPanel(client), /Предыдущие встречи/);
+  const latest = state.communications.at(-1);
+  await box.telemostAction('telemost-copy',latest.id);
+  assert.equal(copied,latest.link);
+  await box.telemostAction('telemost-create',client.id);
+  assert.equal(await submit(), 'saved');
+  assert.equal(posted.previousId,latest.id);
+  assert.equal(posted.url,'/api/clients/1/telemost');
+  actor = state.users.find(item => item.id === 'sales2');
+  assert.equal(box.telemostPanel(client),'');
+});

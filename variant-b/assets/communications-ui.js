@@ -6,3 +6,65 @@ function communicationForm(kind,key){const [entityType,entityId]=key.split(':');
 const body=field('Тема','title',(kind==='call'?'Звонок: ':'Обсуждение: ')+(entity.name||entity.title),'text',true)+(kind==='call'?field(entityType==='project'?'Телефон участника / заказчика':'Телефон клиента','phone',entity.phone||'','tel',true):selectField('Сервис конференции','provider',option('zoom','Zoom','zoom')+option('telemost','Яндекс Телемост',''))+field('Ссылка на уже созданную встречу (необязательно)','link','','url'))+area('Повестка / заметка','note','')+`<p class="hint">${kind==='call'?'Эта форма только сохраняет подготовку и не набирает номер. Чтобы позвонить, нажмите «Позвонить» в карточке клиента.':'Автоматическое создание комнаты появится после подключения сервиса. Сейчас сохраняется план встречи; готовую ссылку можно добавить вручную.'}</p>`;
 modal(kind==='call'?'Исходящий звонок · Sipuni':'Онлайн-конференция',body,kind==='call'?'Сохранить подготовку звонка':'Сохранить встречу',fd=>{Communications.prepare(state,u(),{...Object.fromEntries(fd),kind,entityType,entityId});toast('Сохранено в карточке. Внешний сервис не запускался.')});}
 function voiceForm(){const p=Communications.voicePreview(state,u(),pipeId);const campaigns=state.voiceCampaigns.filter(c=>c.pipelineId===pipeId&&(c.ownerId===u().id||['admin','rop'].includes(u().role)));modal('Обзвон холодных лидов · голосовой помощник',`<p class="hint">Голосовой помощник пока не подключён. Здесь готовится кампания; звонки не запускаются. Менеджер может выбрать только своих назначенных лидов на этапе «ХОЛОД».</p>${field('Название кампании','title','Обзвон · '+M.today(),'text',true)}${area('Сценарий разговора','script','Представиться как голосовой помощник студии, уточнить удобство разговора и интерес к услугам. При отказе завершить разговор; при интересе предложить связь с менеджером.')}<h3>Доступно для обзвона: ${p.eligible.length}</h3>${p.eligible.map(c=>`<label class="member-choice"><input type="checkbox" name="voiceClient" value="${esc(c.id)}" checked>${esc(c.name)} · ${esc(c.phone)}</label>`).join('')}<h3>Пропущено: ${p.skipped.length}</h3>${p.skipped.length?dataTable(['Лид','Причина'],p.skipped.map(c=>[c.name,c.reason])):''}<h3>Подготовленные кампании</h3>${campaigns.map(c=>`<p><strong>${esc(c.title)}</strong> · ${c.clientIds.length} контактов · ${c.status==='draft'?'Черновик, не запущен':'Отменено'} ${c.status==='draft'?`<button type="button" class="link" data-action="voice-cancel" data-id="${esc(c.id)}">Отменить черновик</button>`:''}</p>`).join('')||'<p>Пока нет</p>'}`,p.eligible.length?'Сохранить кампанию':'',fd=>{Communications.prepareCampaign(state,u(),{pipelineId:pipeId,title:fd.get('title'),script:fd.get('script'),clientIds:fd.getAll('voiceClient')});toast('Кампания сохранена как черновик. Обзвон не запущен.')})}
+
+// Client deals share the communication history with presale.
+let telemostConfigured = false;
+
+function dealMeetings(id) {
+  return state.communications.filter(item => item.entityType === 'client' && item.entityId === id &&
+    item.kind === 'meeting' && item.provider === 'telemost' && Communications.meetingUrl('telemost', item.link));
+}
+
+function telemostPanel(client) {
+  if (!Communications.allowed(state, u(), 'client', client.id)) return '';
+  const meetings = dealMeetings(client.id).reverse();
+  const edit = M.has(state, u(), 'clients.edit');
+  if (!edit && !meetings.length) return '';
+  const create = telemostConfigured ? action(meetings.length ? 'Новая встреча' : 'Создать встречу', 'telemost-create', client.id) : '';
+  const row = item => {
+    const href = Communications.meetingUrl('telemost', item.link).href;
+    return `<div class="next-action"><strong>${esc(item.title)}</strong><small>${esc(fmt(item.createdAt))}</small>
+      <div class="actions"><a class="btn" href="${esc(href)}" target="_blank" rel="noopener noreferrer">Подключиться ↗</a>
+      ${action('Скопировать ссылку', 'telemost-copy', item.id)}</div></div>`;
+  };
+  return `<section class="panel communication-panel"><h3>Яндекс Телемост</h3>
+    ${edit ? '<div class="actions">' + create + action('Добавить ссылку вручную', 'telemost-manual', client.id) + '</div>' : ''}
+    ${meetings.length ? row(meetings[0]) : ''}
+    ${meetings.length > 1 ? '<details><summary>Предыдущие встречи (' + (meetings.length - 1) + ')</summary>' + meetings.slice(1).map(row).join('') + '</details>' : ''}
+  </section>`;
+}
+
+async function telemostAction(kind, id) {
+  if (kind === 'telemost-copy') {
+    const item = dealMeetings(selected).find(row => row.id === id);
+    if (!item) throw Error('Встреча недоступна');
+    try {
+      await navigator.clipboard.writeText(item.link);
+      toast('Ссылка скопирована');
+    } catch {
+      modal('Скопируйте ссылку', '<input readonly class="field" value="' + esc(item.link) + '">', '');
+      $('#modal input').select();
+    }
+    return;
+  }
+  const manual = kind === 'telemost-manual';
+  const previousId = dealMeetings(id).at(-1)?.id || '';
+  const body = manual ? field('Ссылка на встречу', 'link', '', 'url', true) :
+    '<p>Вход по ссылке без ожидания. Автоматическая запись выключена.</p>';
+  modal(manual ? 'Добавить ссылку Телемоста' : 'Новая встреча в Телемосте', body,
+    manual ? 'Сохранить' : 'Создать встречу', async fd => {
+      const owner = userId;
+      const data = await presaleApi('/api/clients/' + encodeURIComponent(id) + '/telemost', {
+        method: 'POST', body: manual ? {previousId, link: fd.get('link')} : {previousId},
+      });
+      if (userId !== owner || data.user?.id !== owner || !data.state) throw Error('Обновите карточку встречи');
+      const dirty = recordChanges();
+      if (dirty?.changes.length || dirty?.other || state.revision > data.revision) {
+        toast('Встреча сохранена. Обновите карточку после сохранения правок.');
+      } else {
+        adoptWorkspace(data);
+        toast('Ссылка на встречу сохранена');
+      }
+      return 'saved';
+    });
+}

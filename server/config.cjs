@@ -51,7 +51,8 @@ function config() {
     sipuniWebhookToken: process.env.SIPUNI_WEBHOOK_TOKEN || '',
     sipuniMock: process.env.SIPUNI_MOCK === '1',
     // Яндекс Телемост: OAuth-токен с правом telemost-api:conferences.create. Пусто — ссылку на встречу вставляют вручную.
-    telemostToken: process.env.TELEMOST_OAUTH_TOKEN || '',
+    telemostToken: (process.env.TELEMOST_OAUTH_TOKEN || '').trim(),
+    telemostCohosts: process.env.TELEMOST_COHOSTS_JSON || '',
     // Приём писем клиентов по IMAP. Без IMAP_HOST приём выключен. Логин и пароль по умолчанию — как у SMTP.
     imapEnv: {
       IMAP_HOST: process.env.IMAP_HOST || '',
