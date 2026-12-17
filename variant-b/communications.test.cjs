@@ -22,15 +22,18 @@ test('Telemost deal panel: role, manual fallback, open and copy, preserve earlie
   const state = fixture();
   const client = state.clients.find(item => item.id === '1');
   let actor = state.users.find(item => item.id === 'sales');
-  let copied, submit, posted;
+  let copied, submit, posted, calls = 0;
   const box = {
     state, u: () => actor, M, Communications:C, selected:client.id, userId:actor.id,
-    fmt: () => 'today', esc:String, action:label => label, toast() {},
+    field: () => '<input>', render() {}, fmt: () => 'today', esc:String, action:label => label, toast() {},
     navigator:{clipboard:{writeText:async text => {copied = text;}}},
     modal(title, body, label, save) {submit = save;},
-    presaleApi:async (url, opts) => {posted = {url, ...opts.body};return {user:actor, state};},
+    presaleApi:async (url, opts) => {calls++; posted = {url, ...opts.body};return {user:actor, state};},
     recordChanges:() => ({changes:[],other:false}), adoptWorkspace() {},
   };
+  const presale = {document:{addEventListener() {}}};
+  vm.runInNewContext(fs.readFileSync(__dirname+'/presale-ui.js','utf8'),presale);
+  box.psWhen = presale.psWhen;
   vm.runInNewContext(fs.readFileSync(__dirname+'/assets/communications-ui.js','utf8'),box);
   assert.match(box.telemostPanel(client), /Добавить ссылку вручную/);
   assert.doesNotMatch(box.telemostPanel(client), /Создать встречу/);
@@ -40,12 +43,31 @@ test('Telemost deal panel: role, manual fallback, open and copy, preserve earlie
   for (const n of [1,2]) C.prepare(state, actor, {...input,link:'https://telemost.yandex.ru/j/'+n});
   assert.match(box.telemostPanel(client), /Предыдущие встречи/);
   const latest = state.communications.at(-1);
+  const previous = state.communications.at(-2);
+  previous.createdAt = '2026-12-17T10:21:00Z';
+  latest.createdAt = '2026-12-17T14:05:00Z';
+  const [current, history] = box.telemostPanel(client).split('<details>');
+  assert.match(current, /<small>18 дек\., 00:05<\/small>/);
+  assert.match(history, /<small>17 дек\., 20:21<\/small>/);
+  previous.createdAt = '2026-12-17';
+  assert.match(box.telemostPanel(client), /<small>today<\/small>/);
   await box.telemostAction('telemost-copy',latest.id);
   assert.equal(copied,latest.link);
+  const pending = box.telemostAction('telemost-create',client.id);
+  assert.match(box.telemostPanel(client), /disabled aria-busy="true"/);
   await box.telemostAction('telemost-create',client.id);
-  assert.equal(await submit(), 'saved');
+  await pending;
+  assert.equal(calls, 1);
+  assert.equal(submit, undefined);
+  assert.doesNotMatch(box.telemostPanel(client), /aria-busy/);
   assert.equal(posted.previousId,latest.id);
   assert.equal(posted.url,'/api/clients/1/telemost');
+  await box.telemostAction('telemost-manual',client.id);
+  await submit(new Map([['link',latest.link]]));
+  assert.equal(posted.link, latest.link);
+  box.presaleApi = async () => { throw Error('API unavailable'); };
+  await assert.rejects(box.telemostAction('telemost-create',client.id), /API unavailable/);
+  assert.doesNotMatch(box.telemostPanel(client), /aria-busy/);
   actor = state.users.find(item => item.id === 'sales2');
   assert.equal(box.telemostPanel(client),'');
 });

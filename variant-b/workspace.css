@@ -63,6 +63,10 @@
 .handover-brief{margin-top:8px}
 .kp-card{margin:14px 0;padding:14px 16px;background:#fff;border:1px solid #d5e3ea;border-radius:10px}
 .kp-card h3{margin:0 0 8px}
+.telemost-card .actions{margin:12px 0 0}
+.telemost-card .next-action{margin:14px 0 0;overflow-wrap:anywhere}
+.telemost-card details{margin-top:14px}
+.telemost-card .actions a.btn{text-decoration:none}
 .kp-variants{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .kp-variant{border:1px solid #d5e3ea;border-radius:8px;padding:8px;background:#f7fbfc}
 .kp-line{display:grid;grid-template-columns:1fr 70px 90px auto;gap:6px;margin:6px 0}

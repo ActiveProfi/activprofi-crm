@@ -15,20 +15,25 @@ function dealMeetings(id) {
     item.kind === 'meeting' && item.provider === 'telemost' && Communications.meetingUrl('telemost', item.link));
 }
 
+const creatingMeetings = new Set();
+
 function telemostPanel(client) {
   if (!Communications.allowed(state, u(), 'client', client.id)) return '';
   const meetings = dealMeetings(client.id).reverse();
   const edit = M.has(state, u(), 'clients.edit');
   if (!edit && !meetings.length) return '';
-  const create = telemostConfigured ? action(meetings.length ? 'Новая встреча' : 'Создать встречу', 'telemost-create', client.id) : '';
+  const create = telemostConfigured ? action(meetings.length ? 'Новая встреча' : 'Создать встречу', 'telemost-create', client.id, true) : '';
   const row = item => {
     const href = Communications.meetingUrl('telemost', item.link).href;
-    return `<div class="next-action"><strong>${esc(item.title)}</strong><small>${esc(fmt(item.createdAt))}</small>
+    const created = item.createdAt?.length > 10 ? psWhen(item.createdAt) : fmt(item.createdAt);
+    return `<div class="next-action"><strong>${esc(item.title)}</strong><small>${esc(created)}</small>
       <div class="actions"><a class="btn" href="${esc(href)}" target="_blank" rel="noopener noreferrer">Подключиться ↗</a>
       ${action('Скопировать ссылку', 'telemost-copy', item.id)}</div></div>`;
   };
-  return `<section class="panel communication-panel"><h3>Яндекс Телемост</h3>
-    ${edit ? '<div class="actions">' + create + action('Добавить ссылку вручную', 'telemost-manual', client.id) + '</div>' : ''}
+  return `<section class="kp-card telemost-card"><h3>Яндекс Телемост</h3>
+    ${edit ? '<div class="actions">' + (creatingMeetings.has(client.id)
+      ? '<button class="btn primary" disabled aria-busy="true">Создаём встречу…</button>'
+      : create + action('Добавить ссылку вручную', 'telemost-manual', client.id)) + '</div>' : ''}
     ${meetings.length ? row(meetings[0]) : ''}
     ${meetings.length > 1 ? '<details><summary>Предыдущие встречи (' + (meetings.length - 1) + ')</summary>' + meetings.slice(1).map(row).join('') + '</details>' : ''}
   </section>`;
@@ -49,22 +54,32 @@ async function telemostAction(kind, id) {
   }
   const manual = kind === 'telemost-manual';
   const previousId = dealMeetings(id).at(-1)?.id || '';
-  const body = manual ? field('Ссылка на встречу', 'link', '', 'url', true) :
-    '<p>Вход по ссылке без ожидания. Автоматическая запись выключена.</p>';
-  modal(manual ? 'Добавить ссылку Телемоста' : 'Новая встреча в Телемосте', body,
-    manual ? 'Сохранить' : 'Создать встречу', async fd => {
-      const owner = userId;
-      const data = await presaleApi('/api/clients/' + encodeURIComponent(id) + '/telemost', {
-        method: 'POST', body: manual ? {previousId, link: fd.get('link')} : {previousId},
-      });
-      if (userId !== owner || data.user?.id !== owner || !data.state) throw Error('Обновите карточку встречи');
-      const dirty = recordChanges();
-      if (dirty?.changes.length || dirty?.other || state.revision > data.revision) {
-        toast('Встреча сохранена. Обновите карточку после сохранения правок.');
-      } else {
-        adoptWorkspace(data);
-        toast('Ссылка на встречу сохранена');
-      }
-      return 'saved';
+  if (creatingMeetings.has(id)) return;
+  async function save(fd) {
+    const owner = userId;
+    const data = await presaleApi('/api/clients/' + encodeURIComponent(id) + '/telemost', {
+      method: 'POST', body: manual ? {previousId, link: fd.get('link')} : {previousId},
     });
+    if (userId !== owner || data.user?.id !== owner || !data.state) throw Error('Обновите карточку встречи');
+    const dirty = recordChanges();
+    if (dirty?.changes.length || dirty?.other || state.revision > data.revision) {
+      toast('Встреча сохранена. Обновите карточку после сохранения правок.');
+    } else {
+      adoptWorkspace(data);
+      toast('Ссылка на встречу сохранена');
+    }
+    return 'saved';
+  }
+  if (manual) {
+    return modal('Добавить ссылку Телемоста', field('Ссылка на встречу', 'link', '', 'url', true), 'Сохранить', save);
+  }
+  if (kind !== 'telemost-create' || !telemostConfigured) return;
+  creatingMeetings.add(id);
+  try {
+    render();
+    await save();
+  } finally {
+    creatingMeetings.delete(id);
+    if (userId && selected === id) render();
+  }
 }
