@@ -25,11 +25,28 @@ async function download(cfg, path) {
   return url.href;
 }
 
+async function fetchFile(cfg, path, signal, range) {
+  const href = await download(cfg, path);
+  const request = cfg.telemostFetch || fetch;
+  const headers = range ? {Range:range} : undefined;
+  let res = await request(href, {redirect:'manual', signal, headers});
+  if (res.status === 302) {
+    await res.body?.cancel();
+    const target = new URL(res.headers.get('location'));
+    if (new URL(href).hostname !== 'downloader.disk.yandex.ru' ||
+        target.origin !== 'https://mds.storage.yandex.net' || target.username || target.password)
+      throw Error('Unexpected Disk redirect');
+    res = await request(target.href, {redirect:'error', signal, headers});
+  }
+  return res;
+}
+
 async function readText(cfg, path, type) {
-  const res = await (cfg.telemostFetch || fetch)(await download(cfg, path), {
-    redirect:'error', signal:AbortSignal.timeout(15000)
-  });
-  if (!res.ok) throw Error('download');
+  const res = await fetchFile(cfg, path, AbortSignal.timeout(15000));
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw Error('download');
+  }
   const chunks = [];
   let size = 0;
   for await (const chunk of res.body) {
@@ -38,8 +55,26 @@ async function readText(cfg, path, type) {
     chunks.push(chunk);
   }
   const text = Buffer.concat(chunks).toString('utf8');
-  return type === 'summary' ? text : JSON.parse(text).subtitles
-    .filter(x => typeof x.text === 'string').map(x => [x.speaker_name, x.text].filter(Boolean).join(': ')).join('\n');
+  if (type === 'summary') return {text};
+  const segments = JSON.parse(text).subtitles.filter(x => typeof x?.text === 'string' && x.text.trim())
+    .map(({start_time_ms, end_time_ms, speaker_name, speaker_peer_id, text}) =>
+      ({start_time_ms, end_time_ms, speaker_name, speaker_peer_id, text}));
+  const speakers = new Map();
+  const lines = segments.map(segment => {
+    const {speaker_peer_id:id, speaker_name:name, start_time_ms:start, end_time_ms:end} = segment;
+    if (id && !speakers.has(id)) speakers.set(id, speakers.size + 1);
+    const speaker = id ? [name, 'Участник ' + speakers.get(id)].filter(Boolean).join(' · ') : name;
+    const time = [start, end].filter(ms => Number.isSafeInteger(ms) && ms >= 0).map(timestamp).join('–');
+    const line = [speaker, segment.text].filter(Boolean).join(': ');
+    return time ? '[' + time + '] ' + line : line;
+  });
+  return {text:lines.join('\n'), segments};
+}
+
+function timestamp(ms) {
+  const seconds = Math.floor(ms / 1000);
+  const parts = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+  return parts.map(value => String(value).padStart(2, '0')).join(':') + '.' + String(ms % 1000).padStart(3, '0');
 }
 
 // Only rooms created by this CRM are eligible. A copied URL must never grant access.
@@ -77,11 +112,13 @@ async function sync(db, cfg, full = false) {
     for (const {row:owner, key, type, file} of files) {
       if (owner !== row) continue;
       const group = groups[key] ||= {};
-      if (group[type]?.path === file.path) continue;
-      if (group[type]) { group.conflict = true; continue; }
+      if (group[type]) {
+        if (group[type].path !== file.path) { group.conflict = true; continue; }
+        if (type !== 'transcript' || group[type].segments) continue;
+      }
       try {
-        const text = ['summary','transcript'].includes(type) ? await readText(cfg, file.path, type) : undefined;
-        if (text !== '') group[type] = {path:file.path, created:file.created, text};
+        const content = ['summary','transcript'].includes(type) ? await readText(cfg, file.path, type) : {};
+        if (content.text !== '') group[type] = {path:file.path, created:file.created, ...content};
       } catch { console.warn('Телемост: текст недоступен, повтор при синхронизации'); }
     }
     for (const key of Object.keys(groups)) if (!Object.keys(groups[key]).length) delete groups[key];
@@ -121,23 +158,74 @@ function access(db, user, id, edit) {
   return {row, canEdit:M.has(state, actor, 'clients.edit')};
 }
 
+function available(file, cfg) {
+  const retention = cfg.telemostRecordingRetentionDays ?? 30;
+  return Boolean(file?.path) && (retention === 0 || Date.parse(file.created) + retention * day > Date.now());
+}
+
+function mediaPath(groups, cfg, key, media) {
+  const group = groups[key];
+  if (group?.conflict) throw new HttpError(409, 'Проверьте привязку записи');
+  if (!['audio','video'].includes(media) || !available(group?.[media], cfg))
+    throw new HttpError(404, 'Запись недоступна');
+  return group[media].path;
+}
+
+async function streamMedia(db, cfg, currentUser, id, key, media, attachment, req, res) {
+  const resolvePath = () => {
+    const {row} = access(db, currentUser(), id, false);
+    return mediaPath(JSON.parse(row.materials), cfg, key, media);
+  };
+  const path = resolvePath();
+  const range = req.headers.range;
+  if (range && !/^bytes=(?:\d{1,16}-\d{0,16}|-\d{1,16})$/.test(range))
+    throw new HttpError(416, 'Некорректный диапазон');
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const file = await fetchFile(cfg, path, controller.signal, range);
+    clearTimeout(timer);
+    if (path !== resolvePath()) throw new HttpError(409, 'Запись изменилась');
+    const headers = {
+      'Cache-Control':'private, no-store', 'Accept-Ranges':'bytes',
+      'Cross-Origin-Resource-Policy':'same-origin', 'X-Content-Type-Options':'nosniff'
+    };
+    const contentRange = file.headers.get('content-range');
+    if (file.status === 416) {
+      if (/^bytes \*\/\d+$/.test(contentRange)) headers['Content-Range'] = contentRange;
+      res.writeHead(416, headers);
+      return res.end();
+    }
+    if (![200,206].includes(file.status)) throw new HttpError(502, 'Запись недоступна');
+    if (file.status === 206) {
+      if (!/^bytes \d+-\d+\/\d+$/.test(contentRange)) throw new HttpError(502, 'Ошибка диапазона');
+      headers['Content-Range'] = contentRange;
+    }
+    const length = file.headers.get('content-length');
+    if (length && !file.headers.has('content-encoding')) headers['Content-Length'] = length;
+    headers['Content-Type'] = media === 'video' ? 'video/webm' : 'audio/mpeg';
+    headers['Content-Disposition'] = (attachment ? 'attachment' : 'inline') +
+      '; filename="telemost-' + key + (media === 'video' ? '.webm"' : '.mp3"');
+    res.writeHead(file.status, headers);
+    await require('node:stream/promises').pipeline(file.body, res);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+}
+
 async function materials(db, cfg, user, id, input = {}) {
   const {row, canEdit} = access(db, user, id, !!input.action);
   const groups = JSON.parse(row.materials);
-  const retention = cfg.telemostRecordingRetentionDays ?? 30;
-  const now = Date.now();
   const records = Object.entries(groups).sort().map(([key, group]) => {
     if (group.conflict) throw new HttpError(409, 'Обнаружены разные файлы одной записи. Проверьте Диск.');
-    const live = type => Boolean(group[type]?.path) &&
-      (retention === 0 || Date.parse(group[type].created) + retention * day > now);
-    return {key, video:live('video'), audio:live('audio'), summary:group.summary?.text, transcript:group.transcript?.text};
+    return {key, video:available(group.video,cfg), audio:available(group.audio,cfg),
+      summary:group.summary?.text, transcript:group.transcript?.text};
   });
   if (input.media) {
-    if (!['audio','video'].includes(input.media) || !records.find(r => r.key === input.key)?.[input.media])
-      throw new HttpError(404, 'Запись недоступна');
-    const href = await download(cfg, groups[input.key][input.media].path);
-    access(db, user, id, false);
-    return {href};
+    mediaPath(groups, cfg, input.key, input.media);
+    return {href:'/api/telemost/' + encodeURIComponent(id) + '/media/' + input.key + '/' + input.media};
   }
   if (input.action === 'analyze') {
     const settings = ai.agentSettings(cfg);
@@ -160,4 +248,4 @@ async function materials(db, cfg, user, id, input = {}) {
   return {records, analysis:row.analysis, version:row.version, canEdit};
 }
 
-module.exports = {materials, sync, start};
+module.exports = {materials, sync, start, streamMedia};

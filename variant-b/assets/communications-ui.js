@@ -107,45 +107,153 @@ async function telemostAction(kind, id) {
   }
 }
 
+function meetingMarkdown(value) {
+  const blocks = [];
+  let list = false;
+  for (const raw of value.split('\n')) {
+    const line = raw.trim();
+    const bullet = /^[-*+]\s+/.test(line);
+    if (list && !bullet) blocks.push('</ul>');
+    if (!list && bullet) blocks.push('<ul>');
+    list = bullet;
+    if (!line) continue;
+    const heading = /^(?:#{1,6}\s+|\d+[.)]\s+)/.test(line);
+    const tag = bullet ? 'li' : heading ? 'h4' : 'p';
+    const text = esc(line.replace(/^(?:#{1,6}|[-*+])\s+/, ''))
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    blocks.push(`<${tag}>${text}</${tag}>`);
+  }
+  if (list) blocks.push('</ul>');
+  return blocks.join('');
+}
+
+function meetingTranscript(record) {
+  return record.transcript.split('\n').map(line => {
+    const match = /^\[((\d+):(\d\d):(\d\d)\.(\d{3}))(?:–([\d:.]+))?\]\s*(.*)$/.exec(line);
+    if (!match) return '<p>' + esc(line) + '</p>';
+    const [, start, hours, minutes, seconds, ms, end, speech] = match;
+    const offset = hours * 3600 + minutes * 60 + Number(seconds) + ms / 1000;
+    const time = start + (end ? '–' + end : '');
+    const stamp = record.video || record.audio
+      ? `<button type="button" class="mt-time" data-seek="${offset}" title="Перейти к реплике">${time}</button>`
+      : `<span>${time}</span>`;
+    const split = speech.indexOf(': ');
+    const name = split > 0 ? '<strong>' + esc(speech.slice(0, split)) + '</strong>' : '';
+    return `<div class="mt-turn">${stamp}${name}<p>${esc(name ? speech.slice(split + 2) : speech)}</p></div>`;
+  }).join('');
+}
+
+function meetingRecord(record, index) {
+  const {key, video, audio, transcript, summary} = record;
+  const date = new Date(key.slice(0,10) + 'T00:00:00').toLocaleDateString('ru-RU',
+    {day:'numeric', month:'long', year:'numeric'});
+  const section = (kind, title, body) => `<details>
+    <summary>${title}</summary>
+    <button class="mt-copy" type="button" data-copy="${kind}">Скопировать ${kind === 'summary' ? 'конспект' : 'расшифровку'}</button>
+    <div class="mt-text">${body}</div></details>`;
+  return `<section class="mt-record" data-record="${index}">
+    <div class="mt-date">${esc(date)} · ${esc(key.slice(11).replace(/(..)(..)(..)/,'$1:$2:$3'))} МСК</div>
+    ${video || audio ? `<div class="mt-choices">
+      ${video ? '<button class="btn" type="button" data-play="video" aria-pressed="false">▶ Смотреть видео</button>' : ''}
+      ${audio ? '<button class="btn" type="button" data-play="audio" aria-pressed="false">♫ Слушать аудио</button>' : ''}
+    </div><div class="mt-player"></div>` : ''}
+    ${summary ? section('summary','ИИ-конспект',meetingMarkdown(summary)) : ''}
+    ${transcript ? section('transcript','Расшифровка разговора',meetingTranscript(record)) : ''}
+  </section>`;
+}
+
+function bindMeetingPlayer(section, record, id) {
+  const slot = section.querySelector('.mt-player');
+  const choices = section.querySelectorAll('[data-play]');
+  let player;
+  function play(kind, offset) {
+    if (player?.localName !== kind || player.error) {
+      player?.pause();
+      const url = '/api/telemost/' + encodeURIComponent(id) + '/media/' + encodeURIComponent(record.key) + '/' + kind;
+      slot.innerHTML = `<div class="mt-tools">
+        <a download href="${esc(url)}?download=1">↓ Скачать ${kind === 'video' ? 'видео' : 'аудио'}</a>
+        <label>Скорость <select>${[0.5,0.75,1,1.25,1.5,1.75,2].map(rate =>
+          `<option value="${rate}" ${rate === 1 ? 'selected' : ''}>${rate}×</option>`).join('')}</select></label>
+        </div><div role="status"></div>`;
+      player = document.createElement(kind);
+      player.controls = true;
+      player.playsInline = true;
+      player.onerror = event => {
+        if (event.target === player) slot.querySelector('[role=status]').textContent = 'Не удалось открыть запись. Проверьте доступ и повторите попытку.';
+      };
+      slot.prepend(player);
+      player.src = url;
+      slot.querySelector('select').onchange = e => { player.playbackRate = Number(e.target.value); };
+      for (const button of choices) button.setAttribute('aria-pressed', String(button.dataset.play === kind));
+    }
+    for (const other of $('#modal-form').querySelectorAll('audio,video')) if (other !== player) other.pause();
+    if (offset !== undefined) {
+      player.currentTime = offset;
+      player.scrollIntoView({block:'nearest'});
+    }
+    player.play().catch(error => {
+      if (error.name === 'NotAllowedError') toast('Нажмите воспроизведение в плеере');
+    });
+  }
+  for (const button of choices) button.onclick = () => play(button.dataset.play);
+  for (const button of section.querySelectorAll('[data-seek]'))
+    button.onclick = () => play(player?.localName || (record.video ? 'video' : 'audio'), Number(button.dataset.seek));
+  for (const button of section.querySelectorAll('[data-copy]')) button.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(record[button.dataset.copy]);
+      toast('Скопировано');
+    } catch { toast('Браузер запретил копирование'); }
+  };
+}
+
 async function showMeetingMaterials(id) {
   const request = body => presaleApi('/api/telemost/' + encodeURIComponent(id) + '/materials', {method:'POST', body});
   const data = await request({});
-  const sections = data.records.map(({key, video, audio, transcript, summary}) => `
-    <section class="next-action">
-      <strong>Запись · ${esc(key.replace('_', ' ').replace(/(\d\d)(\d\d)(\d\d)$/, '$1:$2:$3'))}</strong>
-      <div class="actions">
-        ${video ? `<button class="btn" type="button" data-media="video" data-key="${esc(key)}">Видео</button>` : ''}
-        ${audio ? `<button class="btn" type="button" data-media="audio" data-key="${esc(key)}">Аудио</button>` : ''}
-      </div>
-      ${summary ? `<details><summary>ИИ-конспект</summary><p>${psText(summary)}</p></details>` : ''}
-      ${transcript ? `<details><summary>Расшифровка</summary><p>${psText(transcript)}</p></details>` : ''}
-    </section>`).join('');
+  const sections = data.records.map(meetingRecord).join('');
   const ready = data.records.some(r => r.transcript || r.summary);
   const edit = data.canEdit && (ready || data.analysis);
-  modal('Материалы встречи', (sections || '<p>Ожидаем файлы с Диска. Обработка может занять до 24 часов.</p>') +
-    (edit ? area('Потребности клиента', 'analysis', data.analysis) +
-      (ready ? '<button type="button" class="btn" id="meeting-ai">Подготовить черновик в YandexGPT</button>' : '') :
-      data.analysis ? '<h3>Потребности клиента</h3><p>' + psText(data.analysis) + '</p>' : ''),
+  const analysis = edit ? `<label class="mt-analysis">Потребности клиента
+    <textarea name="analysis" maxlength="24000" placeholder="Добавьте потребности и договорённости или отредактируйте результат анализа">${esc(data.analysis || '')}</textarea></label>
+    ${ready ? '<button type="button" class="btn primary" id="meeting-ai" aria-live="polite">Выявить потребности клиента</button>' : ''}`
+    : data.analysis ? '<h3>Потребности клиента</h3><p>' + psText(data.analysis) + '</p>' : '';
+  modal('Материалы встречи', '<div class="mt-content">' +
+    (sections || '<p>Ожидаем файлы с Диска. Обработка может занять до 24 часов.</p>') + analysis + '</div>',
     edit ? 'Сохранить анализ' : '', async fd => {
       await request({action:'save', analysis:fd.get('analysis'), version:data.version});
       return 'saved';
     });
   const form = $('#modal-form');
-  for (const button of form.querySelectorAll('[data-media], #meeting-ai')) button.onclick = async () => {
-    button.disabled = true;
+  const dialog = $('#modal');
+  dialog.scrollTop = 0;
+  dialog.addEventListener('close', () => {
+    for (const media of form.querySelectorAll('audio,video')) {
+      media.pause();
+      media.removeAttribute('src');
+      media.load();
+    }
+  }, {once:true});
+  for (const section of form.querySelectorAll('[data-record]'))
+    bindMeetingPlayer(section, data.records[section.dataset.record], id);
+  const button = form.querySelector('#meeting-ai');
+  if (!button) return;
+  button.onclick = async () => {
+    const label = button.textContent;
+    const submit = form.querySelector('[type=submit]');
+    button.disabled = submit.disabled = true;
+    button.setAttribute('aria-busy','true');
+    button.textContent = 'Анализируем встречу…';
     try {
-      if (button.dataset.media) {
-        const {href} = await request({...button.dataset});
-        if (form.isConnected) window.open(href, '_blank', 'noopener,noreferrer');
-      } else {
-        const field = form.elements.analysis;
-        const result = await request({action:'analyze'});
-        if (!form.isConnected || (field.value && !confirm('Заменить текущий текст черновиком?'))) return;
-        field.value = result.draft;
-        field.focus();
-        if (result.truncated) toast('Для анализа использованы первые 24 000 символов');
-      }
+      const field = form.elements.analysis;
+      const result = await request({action:'analyze'});
+      if (!form.isConnected || !dialog.open || (field.value && !confirm('Заменить текущий текст черновиком?'))) return;
+      field.value = result.draft;
+      field.focus();
+      if (result.truncated) toast('Для анализа использованы первые 24 000 символов');
     } catch (error) { if (form.isConnected) showFormError(error.message); }
-    finally { button.disabled = false; }
+    finally {
+      button.disabled = submit.disabled = false;
+      button.removeAttribute('aria-busy');
+      button.textContent = label;
+    }
   };
 }

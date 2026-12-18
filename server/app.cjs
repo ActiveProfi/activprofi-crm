@@ -1006,6 +1006,13 @@ async function route(req, res, db, cfg) {
     try { await inbox.pollOnce(); } catch (error) { throw new HttpError(502, String(error?.message || 'Почта не ответила')); }
     return send(res, 200, {status: inbox.status()});
   }
+  const recording = pathname.match(/^\/api\/telemost\/([^/]+)\/media\/(\d{4}-\d\d-\d\d_\d{6})\/(video|audio)$/);
+  if (recording && method === 'GET') {
+    if (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')
+      throw new HttpError(403, 'Запрос отклонён');
+    return telemostMaterials.streamMedia(db, cfg, () => requireUser(db, req).user,
+      decodeURIComponent(recording[1]), recording[2], recording[3], url.searchParams.get('download') === '1', req, res);
+  }
   const materials = pathname.match(/^\/api\/telemost\/([^/]+)\/materials$/);
   if (materials && method === 'POST') {
     const session = requireUser(db, req);

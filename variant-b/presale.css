@@ -30,3 +30,37 @@
 .ps-mail{background:#fff;border:1px solid #d6e3ea;border-radius:8px;padding:10px 12px;margin-bottom:8px}.ps-mail small{color:#4b6878}.ps-mail p{white-space:normal;margin:6px 0 0}
 .ps-pre{white-space:pre-wrap;background:#f4f8fa;padding:12px;border-radius:6px;font:inherit;font-size:13px}
 @media (max-width:1100px){.ps-layout{grid-template-columns:1fr}.ps-grid{grid-template-columns:1fr}.ps-q{grid-template-columns:1fr}}
+
+/* Материалы встречи */
+#modal:has(.mt-content) { width:min(820px, 96vw); max-height:92dvh; }
+.mt-content { min-width:0; overflow-wrap:anywhere; }
+.mt-record { border-bottom:1px solid #d5e4ec; padding-bottom:8px; margin-bottom:18px; }
+.mt-date { color:#46637a; font-size:14px; margin-bottom:12px; }
+.mt-choices { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); gap:10px; margin-bottom:14px; }
+.mt-choices .btn { min-height:46px; background:#f0f8fb; color:#15415b; }
+.mt-choices .btn:is(:hover,[aria-pressed=true]) { border-color:#007d84; color:#00646a; background:#e2f5f4; }
+.mt-player :is(video,audio) { display:block; width:100%; border-radius:9px; }
+.mt-player video:not(:fullscreen) { max-height:48dvh; background:#102a38; }
+.mt-tools,.mt-tools label { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.mt-tools { justify-content:space-between; margin:10px 0 16px; font-size:14px; }
+.mt-tools select { width:auto; padding:5px 8px; }
+.mt-record details { border-top:1px solid #d5e4ec; }
+.mt-record summary { display:flex; align-items:center; justify-content:space-between; padding:13px 0; cursor:pointer; font-weight:650; }
+.mt-record summary::after { content:''; width:8px; height:8px; margin-right:6px; border:solid #487283; border-width:0 2px 2px 0; transform:rotate(45deg); }
+.mt-record details[open] summary::after { transform:rotate(225deg); }
+.mt-copy,.mt-time,.mt-tools a { font-weight:600; font-size:14px; color:#006b73; cursor:pointer; }
+.mt-copy,.mt-time { border:0; background:#e8f5f6; padding:7px 10px; border-radius:6px; font:inherit; font-size:14px; }
+.mt-copy:hover,.mt-time:hover { text-decoration:underline; }
+.mt-text { font-size:15px; line-height:1.55; margin:10px 0 14px; }
+.mt-text p,.mt-text ul { margin:4px 0; line-height:inherit; }
+.mt-text ul { padding-left:21px; }
+.mt-text h4 { margin:12px 0 4px; font-size:1em; }
+.mt-turn { margin:12px 0; }
+.mt-time { font-variant-numeric:tabular-nums; margin:0 10px 4px 0; }
+.mt-analysis { display:grid; gap:10px; font-weight:650; }
+.mt-analysis textarea { box-sizing:border-box; width:100%; min-height:145px; padding:14px; font-family:inherit; font-size:16px; line-height:1.55; font-weight:400; resize:vertical; border:1px solid #aac3d4; border-radius:8px; }
+#meeting-ai { width:100%; margin-top:12px; min-height:44px; }
+#meeting-ai[aria-busy] { cursor:progress; }
+#meeting-ai[aria-busy]::before { content:''; display:inline-block; width:14px; height:14px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:mt-spin 1s linear infinite; }
+@keyframes mt-spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce) { #meeting-ai[aria-busy]::before { animation:none; } }

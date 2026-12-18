@@ -753,6 +753,8 @@ test('CRM-05: retention accepts whole days and only explicit zero disables expir
 test('CRM-05: recording audit, incremental Disk import, permissions and analysis', async t => {
   const {sync} = require('./telemost-materials.cjs');
   const files = [];
+  let destination = 'https://mds.storage.yandex.net.evil.example/file';
+  const downloads = [];
   const cfg = {telemostToken:'fake', ycApiKey:'test', ycFolderId:'test',
     ycFetch:async () => Response.json({result:{alternatives:[{message:{text:'Draft'}}]}}),
     telemostFetch:async (url, opts) => {
@@ -761,7 +763,22 @@ test('CRM-05: recording audit, incremental Disk import, permissions and analysis
         return Response.json({join_url:'https://telemost.360.yandex.ru/j/1234'});
       }
       if (url.startsWith('https://downloader.disk.yandex.ru/')) {
+        assert.equal(opts.headers?.Authorization, undefined);
+        assert.equal(opts.redirect,'manual');
+        return Response.redirect(destination,302);
+      }
+      if (url.startsWith('https://mds.')) {
+        if (opts.headers?.Range) {
+          assert.deepEqual(opts.headers,{Range:'bytes=1-2'});
+          return new Response('ab',{status:206,headers:{'Content-Range':'bytes 1-2/4'}});
+        }
+        downloads.push(url);
         assert.equal(opts.headers, undefined);
+        assert.equal(opts.redirect,'error');
+        if (url.endsWith('/timed')) return Response.json({subtitles:[
+          {speaker_name:'A',speaker_peer_id:'one',start_time_ms:0,end_time_ms:1234,text:'First'},
+          {speaker_name:'A',speaker_peer_id:'two',start_time_ms:43758,end_time_ms:64498,text:'Second'}
+        ]});
         return Response.json({subtitles:[{text:'Hello'}]});
       }
       if (url.includes('/download?')) return Response.json({href:'https://downloader.disk.yandex.ru/file'});
@@ -785,12 +802,28 @@ test('CRM-05: recording audit, incremental Disk import, permissions and analysis
   await sync(app.db,cfg);
   add('123456','.json');
   add('125500','_audio_only.mp3');
-  await sync(app.db,cfg,true);
   await sync(app.db,cfg);
+  assert.deepEqual(downloads,[]);
+  destination = 'https://mds.storage.yandex.net/file';
+  await sync(app.db,cfg,true);
+  destination = 'https://mds.storage.yandex.net/timed';
+  add('125500','.json');
+  await sync(app.db,cfg);
+  await sync(app.db,cfg);
+  assert.equal(downloads.length,2);
   const data = (await read()).json;
+  assert.equal(data.records[1].transcript, '[00:00:00.000–00:00:01.234] A · Участник 1: First\n[00:00:43.758–00:01:04.498] A · Участник 2: Second');
   assert.equal(data.records.length,2);
   assert.equal(data.records[0].transcript,'Hello');
   assert.equal(data.records[1].audio,true);
+  const {href} = (await read({media:'video',key:data.records[0].key})).json;
+  assert.ok(href.startsWith('/api/telemost/'));
+  const stream = cookie => fetch('http://127.0.0.1:'+app.port+href,{headers:{cookie,Range:'bytes=1-2'}});
+  assert.equal((await stream(ps)).status,403);
+  const chunk = await stream(sales);
+  assert.equal(chunk.status,206);
+  assert.equal(chunk.headers.get('content-range'),'bytes 1-2/4');
+  assert.equal(await chunk.text(),'ab');
   assert.equal(JSON.stringify(data).includes('disk:/'),false);
   assert.equal((await read({action:'analyze'})).json.draft,'Draft');
   const save = {action:'save', analysis:'edited', version:0};
@@ -804,6 +837,7 @@ test('CRM-05: recording audit, incremental Disk import, permissions and analysis
   second.audio.created = new Date(Date.now() - 75 * 86400000).toISOString();
   first.summary = {text:'Summary'};
   app.db.run('UPDATE telemost_sessions SET materials=? WHERE id=?',JSON.stringify(groups),item.id);
+  assert.equal((await stream(sales)).status,404);
   for (const [days, video, audio] of [[undefined,false,false],[30,false,false],[60,true,false],[90,true,true],[0,true,true]]) {
     const get = body => materials(app.db, {...cfg, telemostRecordingRetentionDays:days}, {id:'sales'}, item.id, body);
     const view = await get({});
