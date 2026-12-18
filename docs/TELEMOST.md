@@ -1,6 +1,6 @@
 # Телемост в CRM
 
-Финальная локальная приёмка завершена 17.12.2026. Ветка feature/telemost-integration. Слияние и публикация на VPS не выполнялись.
+Финальная локальная приёмка завершена 17.12.2026. Ветка feature/telemost-integration. 18.12.2026 версия с Телемостом установлена на VPS. [Отчёт о поставке](PRODUCTION-7191929.md).
 
 Исходный план от 17.12.2026.
 1. Общий серверный вызов для сделки и пресейла без миграции данных.
@@ -137,133 +137,9 @@ try {
 4. Добавлено время создания текущей и предыдущих встреч в часовом поясе CRM.
 5. Расширены тесты интерфейса, проверены совместимость пресейла, права, валидация и защита от дублей. Проведены регрессия и локальная приёмка с владельцем. Подготовлены инструкции по установке и откату.
 
-## Перенос на Linux после приёмки
+## Production VPS
 
-Инструкция для одного процесса systemd crm.service, /opt/crm, Node 24, локального порта 3212 и data/crm.sqlite по умолчанию. Сверить фактические пути, порт и пользователя до работ. На сервере не производить git checkout или сброс изменений. Работать в согласованное окно. Если исходные файлы клиента разошлись, остановиться, совместить изменения в feature-ветке и заново протестировать.
-
-### Пакет
-
-На 17.12.2026 проверенная база origin/main — 832ebf4f6b0ae55ed61cfc9f4bd2ad0d2ee8a097. Остальные видимые ветки клиента имеют более ранние последние коммиты. Это не исключает правок на VPS. До публикации согласовать окно без параллельных изменений, уточнить у клиента фактическую ревизию, наличие локальных правок и схему запуска. Если используется Git, проверить на сервере `git status --short` и `git rev-parse HEAD`. Не выполнять pull, reset или замену каталога.
-
-Собрать пакет в PowerShell 7 из фиксированных ревизий. При изменении main или отличиях файлов VPS остановиться. Сохранить клиентскую версию и перенести только изменения Телемоста поверх неё в отдельной согласованной ветке. Повторить ревью, тесты и подготовку обоих архивов на новой согласованной базе. Не обходить проверку простой подстановкой другого хеша.
-
-```powershell
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-$base = '832ebf4f6b0ae55ed61cfc9f4bd2ad0d2ee8a097'
-$release = '74917a418ea303c89a86fd6fa14ff5fc15217f88'
-git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
-if ($LASTEXITCODE -or (git rev-parse origin/main) -ne $base) { throw 'Recheck client changes' }
-$files = @('server/app.cjs','server/config.cjs','server/presale.cjs','variant-b/app.js','variant-b/assets/communications-ui.js','variant-b/workspace.css')
-git archive --format=tar -o "$env:TEMP/telemost-base.tar" $base -- $files
-git archive --format=tar -o "$env:TEMP/telemost-release.tar" $release -- $files server/telemost.cjs
-Get-FileHash "$env:TEMP/telemost-*.tar" -Algorithm SHA256
-```
-
-Передать только эти два архива через согласованный SSH/SFTP в закрытый каталог /root/telemost-release на хосте. Сверить SHA-256. Тесты, документацию, .env, DPAPI, Windows-скрипты и SQLite не переносить. Новых пакетов npm нет.
-
-### Подготовка и резервная копия
-
-Команды в отдельной Bash-сессии администратора. Убедиться, что нет другого источника TELEMOST_OAUTH_TOKEN, переопределяющего файл. Сверить фактический путь к SQLite, порт, пользователя и резервную копию конфигурации с администратором. Если токен уже используется пресейлом, сохранить действующий источник, пропустить создание E и D и не убирать их при откате. Не выводить значения секретов. Для первого внедрения с новой конфигурацией пути новой конфигурации и модуля должны быть свободны.
-
-```bash
-set -euo pipefail
-set +x
-umask 077
-cd /opt/crm
-systemctl show crm.service -p User -p WorkingDirectory -p EnvironmentFiles
-node -v
-R=/root/telemost-release
-B=/var/backups/crm/telemost-$(date +%Y%m%d-%H%M%S)
-mkdir -p "$B" "$B/base" "$B/new"
-echo "$B"
-sha256sum "$R"/telemost-*.tar
-tar -xf "$R/telemost-base.tar" -C "$B/base"
-tar -xf "$R/telemost-release.tar" -C "$B/new"
-files=(server/app.cjs server/config.cjs server/presale.cjs variant-b/app.js variant-b/assets/communications-ui.js variant-b/workspace.css)
-for f in "${files[@]}"; do test ! -L "$f"; diff -q --strip-trailing-cr "$B/base/$f" "$f"; done
-for f in "${files[@]}" server/telemost.cjs; do [[ "$f" == *.css ]] && continue; node --check "$B/new/$f"; done
-E=/etc/crm/telemost.env
-D=/etc/systemd/system/crm.service.d/telemost.conf
-# Явно выбрать existing для действующего токена или new для первого подключения
-read -rp 'Token source (existing/new): ' mode
-[[ "$mode" == existing || "$mode" == new ]]
-if [[ "$mode" == new ]]; then
-  test ! -e "$E"
-  test ! -e "$D"
-fi
-test ! -e server/telemost.cjs
-tar -cf "$B/code.tar" "${files[@]}"
-test -f data/crm.sqlite
-sqlite3 -readonly data/crm.sqlite ".backup '$B/crm.sqlite'"
-test "$(sqlite3 -readonly "$B/crm.sqlite" 'PRAGMA quick_check;')" = ok
-```
-
-Запишите путь B. Если sqlite3 недоступен, сначала обеспечьте проверенный согласованный бэкап SQLite с учётом WAL. Не копируйте открытую БД обычным cp.
-
-### Секрет и установка
-
-На сервере нужен OAuth-токен корпоративного организатора. Ввести из защищённого источника в скрытом приглашении. Если доступен только DPAPI, получить токен того же аккаунта заново через [OAuth Яндекса](https://yandex.ru/dev/id/doc/ru/tokens/debug-token), не распечатывая сохранённое значение. Вводить только в доверенной сессии без записи ввода. Сохранить функцию для ротации в текущей сессии.
-
-```bash
-if [[ "$mode" == new ]]; then
-mkdir -p /etc/crm /etc/systemd/system/crm.service.d
-write_token() {
-  local token tmp
-  read -rsp 'OAuth token: ' token
-  printf '\n'
-  [[ "$token" =~ ^[A-Za-z0-9._~-]+$ ]] || return 1
-  tmp=$(mktemp /etc/crm/telemost.XXXXXX)
-  printf 'TELEMOST_OAUTH_TOKEN=%s\n' "$token" > "$tmp"
-  unset token
-  if test -f "$E"; then sed -n '/^TELEMOST_COHOSTS_JSON=/p' "$E" >> "$tmp"; fi
-  chmod 600 "$tmp"
-  mv -f "$tmp" "$E"
-}
-write_token
-printf '[Service]\nEnvironmentFile=%s\n' "$E" > "$D"
-chmod 644 "$D"
-touch "$B/created-config"
-fi
-# Повторная сверка файлов перед остановкой
-for f in "${files[@]}"; do test -s "$B/new/$f"; diff -q --strip-trailing-cr "$B/base/$f" "$f"; done
-test ! -e server/telemost.cjs
-systemctl stop crm.service
-install -m 0644 "$B/new/server/telemost.cjs" server/telemost.cjs
-for f in "${files[@]}"; do cat "$B/new/$f" > "$f"; done
-systemctl daemon-reload
-systemctl restart crm.service
-systemctl is-active crm.service
-curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:3212/api/health
-```
-
-При сбое до остановки не продолжать установку. Проверить и убрать только созданные в этом окне файлы новой конфигурации. При любой ошибке после остановки сразу перейти к откату. Файл секрета root:root 0600 читает systemd. Для соорганизаторов при необходимости добавить отдельную строку TELEMOST_COHOSTS_JSON в E до перезапуска. Проверка health должна вернуть ok=true. Через штатный HTTPS-адрес заново открыть карточку менеджера, проверить наличие кнопки и доступ к ранее сохранённой ссылке. Health и кнопка подтверждают запуск и наличие конфигурации, но не права API. Реальный POST требует отдельного согласования.
-
-### Ротация и откат
-
-Для ротации в закрытой Bash-сессии администратора задать E, отключить трассировку, установить umask 077 и определить write_token как выше. Сохранить старый файл во временную закрытую копию root 0600, вызвать write_token, затем systemctl restart crm.service и повторить проверки. В случае ошибки вернуть старый файл и перезапустить. После подтверждения нового токена отозвать старый, если он не используется другими приложениями, и удалить временную копию. На Windows заменить token.clixml под тем же пользователем через Read-Host -AsSecureString и Export-Clixml вне Git.
-
-Для отката первого внедрения указать сохранённый путь B. Проверить отсутствие последующих релизов. Восстановить только код и убрать добавленную конфигурацию, сохранив новые данные клиентов.
-
-```bash
-set -euo pipefail
-cd /opt/crm
-: "${B:?Укажите путь к резервной копии}"
-test -f "$B/code.tar" || exit 1
-systemctl stop crm.service
-tar -xf "$B/code.tar" -C /opt/crm
-if test -f server/telemost.cjs; then mv server/telemost.cjs "$B/disabled.cjs"; fi
-if test -f "$B/created-config"; then
-mv /etc/systemd/system/crm.service.d/telemost.conf "$B/disabled.conf"
-mv /etc/crm/telemost.env "$B/disabled.env"
-fi
-systemctl daemon-reload
-systemctl restart crm.service
-systemctl is-active crm.service
-curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:3212/api/health
-```
-
-Хранить каталог B только с доступом root. Базу при обычном откате не восстанавливать. Проверить вход и существующие коммуникации. Ранее созданные встречи на стороне Яндекса сохраняются.
+CRM читает `TELEMOST_OAUTH_TOKEN` из существующего `/opt/crm/.env` с правами `0600`. Требуется разрешение `telemost-api:conferences.create`. При ротации сохранить резервную копию файла на VPS, заменить только токен и выполнить контролируемый перезапуск. Порядок развёртывания и восстановления приведён в [отчёте о поставке](PRODUCTION-7191929.md).
 
 ## Проверки 17.12.2026
 
