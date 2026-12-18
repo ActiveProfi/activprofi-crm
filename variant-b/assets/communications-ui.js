@@ -248,7 +248,6 @@ async function showMeetingMaterials(id) {
       if (!form.isConnected || !dialog.open || (field.value && !confirm('Заменить текущий текст черновиком?'))) return;
       field.value = result.draft;
       field.focus();
-      if (result.truncated) toast('Для анализа использованы первые 24 000 символов');
     } catch (error) { if (form.isConnected) showFormError(error.message); }
     finally {
       button.disabled = submit.disabled = false;

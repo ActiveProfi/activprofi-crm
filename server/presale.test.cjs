@@ -755,8 +755,15 @@ test('CRM-05: recording audit, incremental Disk import, permissions and analysis
   const files = [];
   let destination = 'https://mds.storage.yandex.net.evil.example/file';
   const downloads = [];
+  const prompts = [];
+  const empty = {needs:[], problems:[], solutions:[], budget:[], constraints:[], agreements:[], nextSteps:[]};
+  let respond = () => JSON.stringify(empty);
   const cfg = {telemostToken:'fake', ycApiKey:'test', ycFolderId:'test',
-    ycFetch:async () => Response.json({result:{alternatives:[{message:{text:'Draft'}}]}}),
+    ycFetch:async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      prompts.push(body);
+      return Response.json({result:{alternatives:[{message:{text:respond(body.messages[1].text)}}]}});
+    },
     telemostFetch:async (url, opts) => {
       if (opts.method === 'POST') {
         assert.equal(JSON.parse(opts.body).is_auto_summarization_enabled, true);
@@ -825,13 +832,58 @@ test('CRM-05: recording audit, incremental Disk import, permissions and analysis
   assert.equal(chunk.headers.get('content-range'),'bytes 1-2/4');
   assert.equal(await chunk.text(),'ab');
   assert.equal(JSON.stringify(data).includes('disk:/'),false);
-  assert.equal((await read({action:'analyze'})).json.draft,'Draft');
+  const analyze = () => read({action:'analyze'});
+  assert.equal((await read({action:'analyze'}, ps)).status,403);
+  assert.equal(prompts.length,0);
+  const blank = (await analyze()).json.draft;
+  assert.equal(blank.match(/Нет данных в доступном тексте/g).length,7);
+  assert.match(blank,/7\. Открытые вопросы и следующие шаги/);
+  assert.deepEqual(prompts[0].jsonSchema.schema.required,Object.keys(empty));
+  assert.equal(prompts[1].messages[1].text,data.records[1].transcript);
   const save = {action:'save', analysis:'edited', version:0};
   assert.equal((await read(save)).status,200);
   assert.equal((await read(save)).status,409);
   assert.equal((await read()).json.analysis,'edited');
   const {materials} = require('./telemost-materials.cjs');
   const groups = JSON.parse(app.db.get('SELECT materials FROM telemost_sessions WHERE id=?',item.id).materials);
+  const setRecords = value => app.db.run('UPDATE telemost_sessions SET materials=? WHERE id=?',JSON.stringify(value),item.id);
+  await t.test('CRM-05: long input, overlap, missing records and summary fallback', async () => {
+    const long = 'Нужна CRM. ' + 'а'.repeat(23600) + 'До мая.' + 'б'.repeat(600) + 'Бюджет 100 тысяч.';
+    setRecords({
+      '2026-12-18_120000':{transcript:{text:long},summary:{text:'Ignored'}},
+      '2026-12-18_130000':{audio:{}},
+      '2026-12-18_140000':{transcript:{text:' '},summary:{text:'Позвонить в среду.'}}
+    });
+    prompts.length = 0;
+    respond = text => JSON.stringify({...empty,
+      needs:['Нужна CRM.'].filter(q => text.includes(q)),
+      budget:['До мая.','Бюджет 100 тысяч.'].filter(q => text.includes(q)),
+      nextSteps:['Позвонить в среду.'].filter(q => text.includes(q))});
+    const {draft} = (await analyze()).json;
+    assert.equal(prompts.length,3);
+    assert.equal(prompts[0].messages[1].text + prompts[1].messages[1].text.slice(500),long);
+    assert.equal(prompts[2].messages[1].text,'Позвонить в среду.');
+    assert.equal(draft.match(/До мая/g).length,1);
+    assert.match(draft,/Нужна CRM/);
+    assert.match(draft,/Бюджет 100 тысяч/);
+    assert.match(draft,/Позвонить в среду/);
+    assert.match(draft,/запись пропущена/);
+    assert.match(draft,/только ИИ-конспект/);
+    assert.equal((await read()).json.analysis,'edited');
+  });
+  await t.test('CRM-05: reject partial or invented output and oversized input without overwriting', async () => {
+    for (const invalid of ['{"needs":','{}',JSON.stringify({...empty,budget:['Миллион']})]) {
+      respond = text => text.includes('Бюджет') ? invalid : JSON.stringify(empty);
+      assert.equal((await analyze()).status,422);
+    }
+    prompts.length = 0;
+    setRecords({'2026-12-18_120000':{transcript:{text:'я'.repeat(300000)}}});
+    assert.equal((await analyze()).status,413);
+    setRecords({});
+    assert.equal((await analyze()).status,400);
+    assert.equal(prompts.length,0);
+    assert.equal((await read()).json.analysis,'edited');
+  });
   const [first, second] = Object.values(groups);
   first.video.created = new Date(Date.now() - 45 * 86400000).toISOString();
   second.audio.created = new Date(Date.now() - 75 * 86400000).toISOString();
