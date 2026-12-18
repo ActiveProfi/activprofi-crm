@@ -227,7 +227,8 @@ function view(db, state, actor, request, ctx = {}) {
     .map(item => {
       const link = Communications.meetingUrl(item.provider, item.link)?.href || '';
       const provider = link ? (item.provider === 'zoom' ? 'Zoom' : 'Яндекс Телемост') : 'Встреча';
-      return {title: item.title || 'Встреча', provider, link, linkUnavailable: !!item.link && !link,
+      const materialId = item.telemostDecision?.mode === 'yes' && Communications.allowed(state, actor, 'client', request.clientId) ? item.id : '';
+      return {materialId, title: item.title || 'Встреча', provider, link, linkUnavailable: !!item.link && !link,
         at: item.createdAt || '', summary: clip(item.summary || '', 4000)};
     });
   const telegram = telegramOf(db, request.clientId);
@@ -545,7 +546,10 @@ function update(db, user, id, body, ctx = {}) {
       request.status = body.status;
     }
     writeRequest(db, request);
-    if (previousLink !== request.meetingLink && rememberMeeting(state, actor, request)) {
+    const added = previousLink !== request.meetingLink && rememberMeeting(state, actor, request);
+    if (ctx.audit && !added) throw new HttpError(409, 'Комната уже есть в истории. Проверьте ссылку.');
+    if (added) {
+      if (ctx.audit) telemost.register(db, state.communications.at(-1), ctx.audit);
       store.save(db, state);
       store.bump(db);
     }
@@ -691,7 +695,7 @@ function ingestMail(db, message) {
 }
 
 // Встреча в Яндекс Телемосте через API (нужен OAuth-токен с правом telemost-api:conferences.create).
-async function createTelemost(db, user, id, ctx = {}) {
+async function createTelemost(db, user, id, ctx = {}, input) {
   const check = () => {
     const {state, actor} = snapshot(db, user);
     const request = getRequest(db, id);
@@ -701,16 +705,17 @@ async function createTelemost(db, user, id, ctx = {}) {
     return request;
   };
   const request = check();
+  const choice = telemost.decision(input, user);
   const key = JSON.stringify(['presale', id, request.managerId, request.recordingConsent]);
   return telemost.once(db, key,
-    () => telemost.createRoom(ctx, request.managerId, request.recordingConsent === 'yes'),
-    link => {
+    async () => ({link:await telemost.createRoom(ctx, request.managerId, choice.mode === 'yes'), audit:choice}),
+    ({link, audit}) => {
       const fresh = check();
       if (fresh.managerId !== request.managerId || fresh.recordingConsent !== request.recordingConsent) {
         throw new HttpError(409, 'Параметры заявки изменились. Проверьте встречу в Телемосте.');
       }
-      return update(db, user, id, {meetingLink: link}, ctx);
-    });
+      return update(db, user, id, {meetingLink: link, recordingConsent:audit.mode}, {...ctx, audit});
+    }, choice);
 }
 
 // ИИ-агент по заметкам и расшифровке встречи отмечает вопросы чек-листа, на которые прозвучал ответ.

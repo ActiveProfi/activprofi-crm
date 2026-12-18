@@ -156,7 +156,7 @@ function presaleDetail(r, data) {
 function presaleRequestTab(r) {
   const c = r.client || {};
   const consent = {yes: 'Клиент согласен на запись', no: 'Клиент отказался от записи: список вопросов готовим по ходу беседы', unknown: 'Согласие на запись ещё не получено'}[r.recordingConsent] || '';
-  const meetings = (r.meetings || []).map(item => `<li>${esc(item.provider)} · ${esc(item.title)}${item.at ? ' · ' + esc(psWhen(item.at)) : ''}${item.link ? ` · <a href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">подключиться ↗</a>` : item.linkUnavailable ? ' · Ссылка недоступна' : ''}${item.summary ? `<p class="muted">${psText(item.summary)}</p>` : ''}</li>`).join('');
+  const meetings = (r.meetings || []).map(item => `<li>${esc(item.provider)} · ${esc(item.title)}${item.at ? ' · ' + esc(psWhen(item.at)) : ''}${item.link ? ` · <a href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">подключиться ↗</a>` : item.linkUnavailable ? ' · Ссылка недоступна' : ''}${item.materialId ? action('Материалы', 'telemost-materials', item.materialId) : ''}${item.summary ? `<p class="muted">${psText(item.summary)}</p>` : ''}</li>`).join('');
   const notes = (c.notes || []).map(note => `<li>${esc(note)}</li>`).join('');
   const status = r.rights.manage || r.rights.work ? `<form class="ps-inline" data-ps-form="status"><label class="field">Статус заявки<select name="status">${Object.entries(presaleData.statuses).filter(([key]) => r.rights.manage || !['accepted', 'cancelled'].includes(key) || key === r.status).map(([key, label]) => option(key, label, r.status)).join('')}</select></label><button class="btn" type="submit">Сохранить статус</button></form>` : '';
   const history = (r.history || []).slice(-12).reverse().map(item => `<li>${esc(psWhen(item.at))} · ${esc(item.text)}</li>`).join('');
@@ -416,8 +416,10 @@ async function presaleAction(button) {
   if (kind === 'edit') return presaleCreateForm(true);
   if (!r) return;
   if (kind === 'telemost') {
+    const recordingConsent = await chooseMeetingMode();
+    if (!recordingConsent || presaleCurrent()?.id !== r.id) return;
     button.disabled = true;
-    const data = await presaleApi('/api/presale/requests/' + encodeURIComponent(r.id) + '/telemost', {method: 'POST'}).finally(() => { button.disabled = false; });
+    const data = await presaleApi('/api/presale/requests/' + encodeURIComponent(r.id) + '/telemost', {method: 'POST', body:{recordingConsent}}).finally(() => { button.disabled = false; });
     presalePut(data.request); presalePaint(); toast('Встреча в Телемосте создана, ссылка в заявке'); return;
   }
   if (kind === 'ai-check') {

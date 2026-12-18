@@ -590,6 +590,7 @@ function applyCommunications(state, user, presented, incoming) {
       if (item.createdBy !== user.id) throw new HttpError(403, 'Нельзя сохранить чужую коммуникацию');
       if (!allowed(item)) throw new HttpError(403, 'Нет доступа к коммуникации');
       checkMeeting(item);
+      delete item.telemostDecision;
       item.createdAt = new Date().toISOString();
       state.communications.push(item);
       continue;
@@ -598,6 +599,7 @@ function applyCommunications(state, user, presented, incoming) {
       if (before.createdBy !== user.id && user.role !== 'admin') throw new HttpError(403, 'Нет доступа к коммуникации');
       const index = state.communications.findIndex(row => row.id === id);
       const stored = state.communications[index];
+      if (stored.telemostDecision || item.telemostDecision) throw new HttpError(403, 'Режим и привязка встречи защищены');
       if (item.createdBy !== stored.createdBy || item.createdAt !== stored.createdAt ||
           !allowed(stored) || !allowed(item)) {
         throw new HttpError(403, 'Нет доступа к коммуникации');

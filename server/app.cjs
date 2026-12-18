@@ -23,6 +23,7 @@ const {assertExposure, clientIp, cookieIsSecure} = require('./exposure.cjs');
 const {createLoginGuard, LOCK_MESSAGE} = require('./login-guard.cjs');
 const notify = require('./notify.cjs');
 const presale = require('./presale.cjs');
+const telemostMaterials = require('./telemost-materials.cjs');
 const telemost = require('./telemost.cjs');
 const projectChat = require('./project-chat.cjs');
 const tgGroup = require('./tg-group.cjs');
@@ -1005,6 +1006,12 @@ async function route(req, res, db, cfg) {
     try { await inbox.pollOnce(); } catch (error) { throw new HttpError(502, String(error?.message || 'Почта не ответила')); }
     return send(res, 200, {status: inbox.status()});
   }
+  const materials = pathname.match(/^\/api\/telemost\/([^/]+)\/materials$/);
+  if (materials && method === 'POST') {
+    const session = requireUser(db, req);
+    const input = await readJson(req, 128 * 1024);
+    return send(res, 200, await telemostMaterials.materials(db, cfg, session.user, decodeURIComponent(materials[1]), input || {}));
+  }
   const meeting = pathname.match(/^\/api\/clients\/([^/]+)\/telemost$/);
   if (meeting && method === 'POST') {
     const session = requireUser(db, req);
@@ -1020,7 +1027,7 @@ async function route(req, res, db, cfg) {
     if (!sub && method === 'PATCH') return send(res, 200, presale.update(db, session.user, id, await readJson(req, 512 * 1024), ctx));
     if (sub === 'chat' && method === 'POST') return send(res, 200, presale.chat(db, session.user, id, await readJson(req, 64 * 1024)));
     if (sub === 'mail' && method === 'POST') return send(res, 200, await presale.sendMail(db, session.user, id, await readJson(req, 64 * 1024), currentMailer(cfg), ctx));
-    if (sub === 'telemost' && method === 'POST') return send(res, 200, await presale.createTelemost(db, session.user, id, ctx));
+    if (sub === 'telemost' && method === 'POST') return send(res, 200, await presale.createTelemost(db, session.user, id, ctx, await readJson(req, 1024)));
     if (sub === 'ai-check' && method === 'POST') return send(res, 200, await presale.aiCheck(db, session.user, id, ctx));
     if (sub === 'telegram' && method === 'POST') return send(res, 200, presale.linkTelegram(db, session.user, id, await readJson(req, 16 * 1024), ctx));
     throw new HttpError(405, 'Метод не поддерживается');
@@ -1057,7 +1064,7 @@ function handler(db, cfg, req, res) {
     const status = wrapped.status || 500;
     if (wrapped.storage) res.storageFailure = true;
     else if (status >= 500) console.error(error);
-    if (!res.headersSent) send(res, status, {groupConfirmation: wrapped.groupConfirmation, error: status >= 500 ? 'Внутренняя ошибка сервера' : wrapped.message});
+    if (!res.headersSent) send(res, status, {groupConfirmation: wrapped.groupConfirmation, error: status >= 500 && !(wrapped instanceof telemost.MeetingError) ? 'Внутренняя ошибка сервера' : wrapped.message});
   });
 }
 
@@ -1104,6 +1111,7 @@ function start(overrides = {}) {
     server.once('error', reject);
     server.listen(cfg.port, cfg.host, () => {
       const port = server.address().port;
+      const stopMaterials = telemostMaterials.start(db, cfg);
       resolve({
         server, db, cfg: {...cfg, port}, port, telegram, sipuni, exposure, inbox,
         url: `http://${cfg.host}:${port}`,
@@ -1111,7 +1119,7 @@ function start(overrides = {}) {
           telegram.stop();
           sipuni.stop();
           inbox.stop();
-          return new Promise((done, fail) => server.close(error => error ? fail(error) : done())).finally(() => db.close());
+          return stopMaterials().then(() => new Promise((done, fail) => server.close(error => error ? fail(error) : done()))).finally(() => db.close());
         },
       });
     });

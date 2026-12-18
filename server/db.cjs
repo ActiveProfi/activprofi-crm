@@ -102,6 +102,11 @@ CREATE TABLE IF NOT EXISTS outbox (
   project_id TEXT NOT NULL,
   data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS telemost_sessions (
+  id TEXT PRIMARY KEY, client TEXT NOT NULL, actor TEXT NOT NULL, confirmed TEXT NOT NULL,
+  mode TEXT NOT NULL, room TEXT NOT NULL, materials TEXT NOT NULL DEFAULT '{}',
+  analysis TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS communications (
   id TEXT PRIMARY KEY,
   data TEXT NOT NULL

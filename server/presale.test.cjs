@@ -470,22 +470,24 @@ test('Telemost meeting is created by API only with a token; mail parser keeps on
     const created = await request(app.port, 'POST', '/api/presale/requests', {cookie: sales, body: {clientId: 'anna', presaleId: 'ps', category: 'ai', hourLimit: 5, recordingConsent: 'yes'}});
     const id = created.json.request.id;
     assert.equal((await request(app.port, 'POST', '/api/presale/requests/' + id + '/telemost', {cookie: ps})).status, 403);
-    const made = await request(app.port, 'POST', '/api/presale/requests/' + id + '/telemost', {cookie: sales});
+    const made = await request(app.port, 'POST', '/api/presale/requests/' + id + '/telemost', {cookie: sales, body:{recordingConsent:'yes'}});
     assert.equal(made.status, 200, JSON.stringify(made.json));
     assert.equal(made.json.request.meetingLink, 'https://telemost.yandex.ru/j/55500011122233');
     assert.equal(calls[0].url, 'https://cloud-api.yandex.net/v1/telemost-api/conferences');
     assert.equal(JSON.parse(calls[0].options.body).is_auto_cloud_recording_enabled, true);
     assert.equal(calls[0].options.headers.Authorization, 'OAuth test-token');
-    assert.equal((await request(app.port, 'POST', '/api/presale/requests/' + id + '/telemost', {cookie: sales})).status, 409);
+    assert.equal((await request(app.port, 'POST', '/api/presale/requests/' + id + '/telemost', {cookie: sales, body:{recordingConsent:'yes'}})).status, 409);
     assert.equal(calls.length, 1);
     for (refusal of [400, 402, 403]) {
       const cleared = await request(app.port, 'PATCH', '/api/presale/requests/' + id, {cookie:sales, body:{meetingLink:''}});
       assert.equal(cleared.status, 200);
       calls.length = 0;
-      const retry = await request(app.port, 'POST', '/api/presale/requests/' + id + '/telemost', {cookie: sales});
-      assert.equal(retry.status, 200);
-      assert.deepEqual(calls.map(call => JSON.parse(call.options.body).is_auto_cloud_recording_enabled), [true, undefined]);
-      assert.equal(retry.json.request.meetingLink, made.json.request.meetingLink);
+      const retry = await request(app.port, 'POST', '/api/presale/requests/' + id + '/telemost', {cookie: sales, body:{recordingConsent:'yes'}});
+      assert.equal(retry.status, 502);
+      assert.match(retry.json.error, refusal === 403 ? /корпоративный аккаунт/ : /Ошибка Телемоста/);
+      assert.ok(!retry.json.error.includes('test-token'));
+      assert.equal(calls.length, 1);
+      assert.equal(JSON.parse(calls[0].options.body).is_auto_summarization_enabled, true);
     }
   } finally {
     await app.close();
@@ -495,7 +497,7 @@ test('Telemost meeting is created by API only with a token; mail parser keeps on
   try {
     const sales = await login(plain.app.port, 'elena', 'elena-pass-1');
     const created = await request(plain.app.port, 'POST', '/api/presale/requests', {cookie: sales, body: {clientId: 'anna', presaleId: 'ps', category: 'ai', hourLimit: 5}});
-    const res = await request(plain.app.port, 'POST', '/api/presale/requests/' + created.json.request.id + '/telemost', {cookie: sales});
+    const res = await request(plain.app.port, 'POST', '/api/presale/requests/' + created.json.request.id + '/telemost', {cookie: sales, body:{recordingConsent:'yes'}});
     assert.equal(res.status, 400);
     assert.match(res.json.error, /TELEMOST_OAUTH_TOKEN/);
     const manual = await request(plain.app.port, 'POST', '/api/clients/anna/telemost', {
@@ -693,17 +695,18 @@ test('Telemost deal: manual and automated meetings, permissions and parallel req
   const post = (body, cookie = sales) => request(app.port, 'POST', '/api/clients/anna/telemost', {cookie, body});
   assert.equal((await post({}, ps)).status, 403);
   assert.equal((await post({link:'https://example.test/'})).status, 400);
-  const a = post({});
+  assert.equal((await post({})).status, 400);
+  const a = post({recordingConsent:'no'});
   await Promise.race([waiting, a]);
   assert.equal(calls.length, 1);
-  assert.equal((await post({})).status, 409);
+  assert.equal((await post({recordingConsent:'yes'})).status, 409);
   release();
   const result = await a;
   assert.equal(result.status, 200, JSON.stringify(result.json.error));
   assert.equal(JSON.stringify(result.json).includes('fake-oauth'), false);
   assert.equal(calls[0].opts.redirect, 'error');
   assert.deepEqual(JSON.parse(calls[0].opts.body), {waiting_room_level:'PUBLIC', is_auto_cloud_recording_enabled:false, cohosts:[{email:'manager@example.test'}]});
-  assert.equal((await post({})).status, 409);
+  assert.equal((await post({recordingConsent:'yes'})).status, 409);
   const ws = await request(app.port, 'GET', '/api/workspace', {cookie:sales});
   assert.equal(ws.json.telemostConfigured, true);
   const rows = ws.json.state.communications.filter(row => row.provider === 'telemost');
@@ -738,4 +741,82 @@ test('Telemost provider errors never expose credentials or retry a deal', async 
   await assert.rejects(once(db, 'test', create, () => { throw Error('disk'); }), e => e.status === 503);
   assert.equal(await once(db, 'test', create, link => link), 'link');
   assert.equal(calls, 1);
+});
+
+test('CRM-05: retention accepts whole days and only explicit zero disables expiry', () => {
+  const {recordingRetentionDays} = require('./config.cjs');
+  for (const raw of [undefined, '', ' ', '-1', '1.5', '0x0', 'NaN', 'Infinity', '9007199254740992'])
+    assert.equal(recordingRetentionDays(raw), 30);
+  for (const days of [0, 1, 30, 60, 90, 365]) assert.equal(recordingRetentionDays(' '+days+' '), days);
+});
+
+test('CRM-05: recording audit, incremental Disk import, permissions and analysis', async t => {
+  const {sync} = require('./telemost-materials.cjs');
+  const files = [];
+  const cfg = {telemostToken:'fake', ycApiKey:'test', ycFolderId:'test',
+    ycFetch:async () => Response.json({result:{alternatives:[{message:{text:'Draft'}}]}}),
+    telemostFetch:async (url, opts) => {
+      if (opts.method === 'POST') {
+        assert.equal(JSON.parse(opts.body).is_auto_summarization_enabled, true);
+        return Response.json({join_url:'https://telemost.360.yandex.ru/j/1234'});
+      }
+      if (url.startsWith('https://downloader.disk.yandex.ru/')) {
+        assert.equal(opts.headers, undefined);
+        return Response.json({subtitles:[{text:'Hello'}]});
+      }
+      if (url.includes('/download?')) return Response.json({href:'https://downloader.disk.yandex.ru/file'});
+      return Response.json({items:files});
+    }};
+  const {app, dir} = await boot(cfg);
+  t.after(async () => { await app.close(); fs.rmSync(dir, {recursive:true, force:true}); });
+  const sales = await login(app.port, 'elena', 'elena-pass-1');
+  const ps = await login(app.port, 'petr', 'petr-pass-1');
+  const result = await request(app.port, 'POST', '/api/clients/anna/telemost', {cookie:sales, body:{recordingConsent:'yes'}});
+  const item = result.json.state.communications.at(-1);
+  assert.equal(item.telemostDecision.actor, 'sales');
+  assert.ok(Date.parse(item.telemostDecision.confirmed));
+  const read = (body={}, cookie=sales) => request(app.port, 'POST', '/api/telemost/'+item.id+'/materials', {cookie, body});
+  assert.equal((await read({}, ps)).status,403);
+  const add = (time, suffix) => {
+    const name = '2026-12-18_'+time+'_Meeting_in_Yandex_Telemost_1234'+suffix;
+    files.push({name,path:'disk:/'+name,size:10,created:new Date().toISOString()});
+  };
+  add('123456','.webm');
+  await sync(app.db,cfg);
+  add('123456','.json');
+  add('125500','_audio_only.mp3');
+  await sync(app.db,cfg,true);
+  await sync(app.db,cfg);
+  const data = (await read()).json;
+  assert.equal(data.records.length,2);
+  assert.equal(data.records[0].transcript,'Hello');
+  assert.equal(data.records[1].audio,true);
+  assert.equal(JSON.stringify(data).includes('disk:/'),false);
+  assert.equal((await read({action:'analyze'})).json.draft,'Draft');
+  const save = {action:'save', analysis:'edited', version:0};
+  assert.equal((await read(save)).status,200);
+  assert.equal((await read(save)).status,409);
+  assert.equal((await read()).json.analysis,'edited');
+  const {materials} = require('./telemost-materials.cjs');
+  const groups = JSON.parse(app.db.get('SELECT materials FROM telemost_sessions WHERE id=?',item.id).materials);
+  const [first, second] = Object.values(groups);
+  first.video.created = new Date(Date.now() - 45 * 86400000).toISOString();
+  second.audio.created = new Date(Date.now() - 75 * 86400000).toISOString();
+  first.summary = {text:'Summary'};
+  app.db.run('UPDATE telemost_sessions SET materials=? WHERE id=?',JSON.stringify(groups),item.id);
+  for (const [days, video, audio] of [[undefined,false,false],[30,false,false],[60,true,false],[90,true,true],[0,true,true]]) {
+    const get = body => materials(app.db, {...cfg, telemostRecordingRetentionDays:days}, {id:'sales'}, item.id, body);
+    const view = await get({});
+    assert.equal(view.records[0].video,video);
+    assert.equal(view.records[1].audio,audio);
+    assert.equal(view.records[0].audio,false);
+    assert.equal(view.records[0].transcript,'Hello');
+    assert.equal(view.records[0].summary,'Summary');
+    assert.equal(view.analysis,'edited');
+    const media = {media:'video',key:view.records[0].key};
+    if (video) assert.ok((await get(media)).href);
+    else await assert.rejects(get(media), e => e.status === 404);
+  }
+  app.db.run('INSERT INTO communications(id,data) VALUES(?,?)','other', JSON.stringify({...item,id:'other',entityId:'olga'}));
+  assert.equal((await read()).status,409);
 });

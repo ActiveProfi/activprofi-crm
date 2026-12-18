@@ -26,9 +26,10 @@ function telemostPanel(client) {
   const row = item => {
     const href = Communications.meetingUrl('telemost', item.link).href;
     const created = item.createdAt?.length > 10 ? psWhen(item.createdAt) : fmt(item.createdAt);
-    return `<div class="next-action"><strong>${esc(item.title)}</strong><small>${esc(created)}</small>
+    return `<div class="next-action"><strong>${esc(item.title)}</strong><small>${esc(created)}${item.telemostDecision ? ' · ' + (item.telemostDecision.mode === 'yes' ? 'С записью' : 'Без записи') + ' · ' + esc(name(item.telemostDecision.actor)) + ' · выбор ' + esc(psWhen(item.telemostDecision.confirmed)) : ''}</small>
       <div class="actions"><a class="btn" href="${esc(href)}" target="_blank" rel="noopener noreferrer">Подключиться ↗</a>
-      ${action('Скопировать ссылку', 'telemost-copy', item.id)}</div></div>`;
+      ${action('Скопировать ссылку', 'telemost-copy', item.id)}
+      ${item.telemostDecision?.mode === 'yes' ? action('Материалы', 'telemost-materials', item.id) : ''}</div></div>`;
   };
   return `<section class="kp-card telemost-card"><h3>Яндекс Телемост</h3>
     ${edit ? '<div class="actions">' + (creatingMeetings.has(client.id)
@@ -39,7 +40,26 @@ function telemostPanel(client) {
   </section>`;
 }
 
+function chooseMeetingMode() {
+  const dialog = $('#modal');
+  modal('Клиент согласен на запись встречи?', `
+    <p class="hint">Запись включает видео, аудио, расшифровку и ИИ-конспект.</p>
+    <div class="detail">
+      <button type="button" class="btn primary" data-mode="yes">Да, создать с записью</button>
+      <button type="button" class="btn" data-mode="no">Нет, создать без записи</button>
+    </div>`, '');
+  dialog.querySelector('[data-action="close-modal"]').focus();
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(null), {once:true});
+    for (const button of dialog.querySelectorAll('[data-mode]')) button.onclick = () => {
+      resolve(button.dataset.mode);
+      dialog.close();
+    };
+  });
+}
+
 async function telemostAction(kind, id) {
+  if (kind === 'telemost-materials') return showMeetingMaterials(id);
   if (kind === 'telemost-copy') {
     const item = dealMeetings(selected).find(row => row.id === id);
     if (!item) throw Error('Встреча недоступна');
@@ -55,10 +75,11 @@ async function telemostAction(kind, id) {
   const manual = kind === 'telemost-manual';
   const previousId = dealMeetings(id).at(-1)?.id || '';
   if (creatingMeetings.has(id)) return;
+  let recordingConsent;
   async function save(fd) {
     const owner = userId;
     const data = await presaleApi('/api/clients/' + encodeURIComponent(id) + '/telemost', {
-      method: 'POST', body: manual ? {previousId, link: fd.get('link')} : {previousId},
+      method: 'POST', body: manual ? {previousId, link: fd.get('link')} : {previousId, recordingConsent},
     });
     if (userId !== owner || data.user?.id !== owner || !data.state) throw Error('Обновите карточку встречи');
     const dirty = recordChanges();
@@ -74,6 +95,8 @@ async function telemostAction(kind, id) {
     return modal('Добавить ссылку Телемоста', field('Ссылка на встречу', 'link', '', 'url', true), 'Сохранить', save);
   }
   if (kind !== 'telemost-create' || !telemostConfigured) return;
+  recordingConsent = await chooseMeetingMode();
+  if (!recordingConsent || selected !== id || creatingMeetings.has(id)) return;
   creatingMeetings.add(id);
   try {
     render();
@@ -82,4 +105,47 @@ async function telemostAction(kind, id) {
     creatingMeetings.delete(id);
     if (userId && selected === id) render();
   }
+}
+
+async function showMeetingMaterials(id) {
+  const request = body => presaleApi('/api/telemost/' + encodeURIComponent(id) + '/materials', {method:'POST', body});
+  const data = await request({});
+  const sections = data.records.map(({key, video, audio, transcript, summary}) => `
+    <section class="next-action">
+      <strong>Запись · ${esc(key.replace('_', ' ').replace(/(\d\d)(\d\d)(\d\d)$/, '$1:$2:$3'))}</strong>
+      <div class="actions">
+        ${video ? `<button class="btn" type="button" data-media="video" data-key="${esc(key)}">Видео</button>` : ''}
+        ${audio ? `<button class="btn" type="button" data-media="audio" data-key="${esc(key)}">Аудио</button>` : ''}
+      </div>
+      ${summary ? `<details><summary>ИИ-конспект</summary><p>${psText(summary)}</p></details>` : ''}
+      ${transcript ? `<details><summary>Расшифровка</summary><p>${psText(transcript)}</p></details>` : ''}
+    </section>`).join('');
+  const ready = data.records.some(r => r.transcript || r.summary);
+  const edit = data.canEdit && (ready || data.analysis);
+  modal('Материалы встречи', (sections || '<p>Ожидаем файлы с Диска. Обработка может занять до 24 часов.</p>') +
+    (edit ? area('Потребности клиента', 'analysis', data.analysis) +
+      (ready ? '<button type="button" class="btn" id="meeting-ai">Подготовить черновик в YandexGPT</button>' : '') :
+      data.analysis ? '<h3>Потребности клиента</h3><p>' + psText(data.analysis) + '</p>' : ''),
+    edit ? 'Сохранить анализ' : '', async fd => {
+      await request({action:'save', analysis:fd.get('analysis'), version:data.version});
+      return 'saved';
+    });
+  const form = $('#modal-form');
+  for (const button of form.querySelectorAll('[data-media], #meeting-ai')) button.onclick = async () => {
+    button.disabled = true;
+    try {
+      if (button.dataset.media) {
+        const {href} = await request({...button.dataset});
+        if (form.isConnected) window.open(href, '_blank', 'noopener,noreferrer');
+      } else {
+        const field = form.elements.analysis;
+        const result = await request({action:'analyze'});
+        if (!form.isConnected || (field.value && !confirm('Заменить текущий текст черновиком?'))) return;
+        field.value = result.draft;
+        field.focus();
+        if (result.truncated) toast('Для анализа использованы первые 24 000 символов');
+      }
+    } catch (error) { if (form.isConnected) showFormError(error.message); }
+    finally { button.disabled = false; }
+  };
 }

@@ -16,6 +16,11 @@ function loadEnv(file = path.resolve(process.cwd(), '.env')) {
   }
 }
 
+function recordingRetentionDays(value) {
+  const raw = String(value ?? '').trim();
+  return /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : 30;
+}
+
 function config() {
   loadEnv();
   return {
@@ -52,6 +57,7 @@ function config() {
     sipuniMock: process.env.SIPUNI_MOCK === '1',
     // Яндекс Телемост: OAuth-токен с правом telemost-api:conferences.create. Пусто — ссылку на встречу вставляют вручную.
     telemostToken: (process.env.TELEMOST_OAUTH_TOKEN || '').trim(),
+    telemostRecordingRetentionDays: recordingRetentionDays(process.env.TELEMOST_RECORDING_RETENTION_DAYS),
     telemostCohosts: process.env.TELEMOST_COHOSTS_JSON || '',
     // Приём писем клиентов по IMAP. Без IMAP_HOST приём выключен. Логин и пароль по умолчанию — как у SMTP.
     imapEnv: {
@@ -68,4 +74,4 @@ function config() {
   };
 }
 
-module.exports = {loadEnv, config};
+module.exports = {loadEnv, config, recordingRetentionDays};
