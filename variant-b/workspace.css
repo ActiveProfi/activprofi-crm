@@ -82,3 +82,67 @@
 .road-axis>.empty{grid-column:1/-1}
 .road-row.road-group{background:#f3f7fa;padding-top:10px;padding-bottom:10px;color:#35586d}
 .road-nodates{display:inline-flex;align-items:center;height:25px;padding:0 9px;border:1px dashed #9fb3bf;border-radius:4px;color:#5b7280;font-size:11px}
+
+#modal:has(.meeting-mode) {
+  width: 460px;
+  padding: 18px;
+}
+#modal-form:has(.meeting-mode) > h2 {
+  margin: 0 36px 14px 0;
+  font-size: 20px;
+  line-height: 1.4;
+  text-wrap: balance;
+}
+#modal-form:has(.meeting-mode) > .hint {
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.meeting-mode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.meeting-mode > .btn {
+  flex: 1 1 180px;
+  white-space: normal;
+}
+.meeting-mode + .dialog-actions {
+  position: absolute;
+  top: 15px;
+  right: 12px;
+  margin: 0;
+}
+.meeting-mode + .dialog-actions .btn {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 0;
+}
+.meeting-mode + .dialog-actions .btn::before,
+.meeting-mode + .dialog-actions .btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 17px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+  transform: rotate(45deg);
+}
+.meeting-mode + .dialog-actions .btn::after {
+  transform: rotate(-45deg);
+}
+.meeting-mode + .dialog-actions .btn:is(:hover, :focus-visible) {
+  color: #007980;
+  background: #e3f0f4;
+}
+.meeting-mode + .dialog-actions .btn:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}

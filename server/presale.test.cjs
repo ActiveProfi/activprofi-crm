@@ -975,6 +975,37 @@ test('CRM-05: recording audit, incremental Disk import, permissions and analysis
     if (video) assert.ok((await get(media)).href);
     else await assert.rejects(get(media), e => e.status === 404);
   }
+  await t.test('CRM-05: clear both versions and reject a late generation', async () => {
+    const before = (await read()).json;
+    assert.ok(before.analysis && before.draft);
+    const clear = {action:'save', analysis:'', version:before.version};
+    assert.equal((await read(clear, ps)).status,403);
+    assert.equal((await read({...clear,version:before.version-1})).status,409);
+    assert.deepEqual((await read()).json,before);
+
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const slow = materials(app.db, {...cfg, ycFetch:async (...args) => {
+      started.resolve();
+      await release.promise;
+      return cfg.ycFetch(...args);
+    }}, {id:'sales'}, item.id, {action:'analyze', version:before.version});
+    respond = () => JSON.stringify(example);
+    await Promise.race([started.promise, slow]);
+    try {
+      assert.equal((await read(clear)).status,200);
+    } finally { release.resolve(); }
+    await assert.rejects(slow, e => e.status === 409);
+    const cleared = {...before, analysis:'', draft:'', version:before.version+1};
+    assert.deepEqual((await read()).json,cleared);
+    assert.equal((await read(clear)).status,409);
+    assert.ok((await analyze()).json.draft);
+    const draftOnly = (await read()).json;
+    assert.equal((await read({...clear,analysis:'  \n',version:draftOnly.version})).status,200);
+    assert.deepEqual((await read()).json,{...cleared,version:draftOnly.version+1});
+    assert.equal((await read({...clear,analysis:'manual',version:draftOnly.version+1})).status,200);
+    assert.equal((await read()).json.analysis,'manual');
+  });
   app.db.run('INSERT INTO communications(id,data) VALUES(?,?)','other', JSON.stringify({...item,id:'other',entityId:'olga'}));
   assert.equal((await read()).status,409);
 });

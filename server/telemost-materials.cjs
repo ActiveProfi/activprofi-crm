@@ -478,8 +478,11 @@ async function materials(db, cfg, user, id, input = {}) {
   if (input.action === 'save') {
     if (typeof input.analysis !== 'string' || input.analysis.length > 24000) throw new HttpError(400, 'Проверьте текст анализа');
     if (input.version !== row.version) throw new HttpError(409, 'Анализ изменён. Откройте материалы заново.');
-    const update = db.run("UPDATE telemost_sessions SET analysis=?, version=version+1 WHERE id=? AND version=?",
-      input.analysis, id, row.version);
+    const update = input.analysis.trim()
+      ? db.run('UPDATE telemost_sessions SET analysis=?, version=version+1 WHERE id=? AND version=?',
+          input.analysis, id, row.version)
+      : db.run("UPDATE telemost_sessions SET analysis='', analysis_draft='', version=version+1 WHERE id=? AND version=?",
+          id, row.version);
     if (!update.changes) throw new HttpError(409, 'Анализ изменён. Откройте материалы заново.');
     return {saved:true};
   }

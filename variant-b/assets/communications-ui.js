@@ -44,7 +44,7 @@ function chooseMeetingMode() {
   const dialog = $('#modal');
   modal('Клиент согласен на запись встречи?', `
     <p class="hint">Запись включает видео, аудио, расшифровку и ИИ-конспект.</p>
-    <div class="detail">
+    <div class="meeting-mode">
       <button type="button" class="btn primary" data-mode="yes">Да, создать с записью</button>
       <button type="button" class="btn" data-mode="no">Нет, создать без записи</button>
     </div>`, '');
@@ -260,7 +260,9 @@ async function showMeetingMaterials(id) {
   modal('Материалы встречи', '<div class="mt-content">' +
     (sections || '<p>После завершения встречи Яндекс обрабатывает запись, расшифровку и ИИ-конспект. По мере готовности материалы автоматически появятся в CRM. Это окно можно закрыть.</p>') + analysis + '</div>',
     edit ? 'Сохранить анализ' : '', async fd => {
-      await request({action:'save', analysis:fd.get('analysis'), version:data.version});
+      const analysis = fd.get('analysis');
+      if (!analysis.trim() && !confirm('Удалить анализ потребностей клиента и ИИ-черновик? Это действие нельзя отменить.')) return false;
+      await request({action:'save', analysis, version:data.version});
       return 'saved';
     });
   const form = $('#modal-form');
@@ -290,7 +292,7 @@ async function showMeetingMaterials(id) {
       : value || initial ? 'Есть несохранённые изменения' : '';
     status.classList.toggle('mt-saved', saved || draft);
     copy.hidden = !filled;
-    submit.hidden = !filled && !data.analysis;
+    submit.hidden = !filled && !data.analysis && !data.draft;
     toggle.hidden = !filled;
     toggle.textContent = field.hidden ? 'Редактировать' : 'Просмотр';
     if (button && !button.disabled) {
@@ -344,7 +346,7 @@ async function showMeetingMaterials(id) {
     button.textContent = 'Анализируем встречу…';
     try {
       const result = await pending;
-      if (!form.isConnected || !dialog.open) return;
+      if (!form.isConnected || !dialog.open || result.version <= data.version) return;
       data.version = result.version;
       data.draft = result.draft;
       showVersion(result.draft);
