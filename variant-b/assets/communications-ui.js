@@ -206,24 +206,127 @@ function bindMeetingPlayer(section, record, id) {
   };
 }
 
+function isMeetingSource(line) {
+  const value = line.trim();
+  return /^\[.*\]$/.test(value) &&
+    /(?:^\[|; | · )(?:Участник \d+|Говорящий неизвестен|Строка \d+|Конспект)(?= · |; |\])/.test(value);
+}
+
+function meetingReport(text) {
+  return text.split(/\r?\n/).map(line => {
+    const value = line.trim();
+    if (!value) return '';
+    if (/^(Резюме переговоров$|Ограничения исходных данных$|\d+\.\s)/.test(value))
+      return '<h4>' + esc(value) + '</h4>';
+    if (isMeetingSource(line)) {
+      const sources = value.slice(1,-1).split('; ');
+      return `<details class="mt-sources"><summary>${sources.length === 1 ? 'Источник' : 'Источники · ' + sources.length}</summary>
+        ${sources.map(source => '<small>' + esc(source) + '</small>').join('')}</details>`;
+    }
+    return '<p>' + esc(line) + '</p>';
+  }).join('');
+}
+
+const pendingMeetingAnalyses = new Map();
+
 async function showMeetingMaterials(id) {
   const request = body => presaleApi('/api/telemost/' + encodeURIComponent(id) + '/materials', {method:'POST', body});
   const data = await request({});
-  const sections = data.records.map(meetingRecord).join('');
+  const sections = data.records.map((record,index) => {
+    const content = meetingRecord(record,index);
+    if (!data.canEdit || !record.speakers?.length) return content;
+    return content + `<details class="mt-record" data-roles="${index}">
+      <summary>Уточнить роли для анализа${data.records.length > 1 ? ' · Запись ' + (index + 1) : ''}</summary>
+      ${record.speakers.map(name => `<label class="field">${esc(name)}
+        <select><option value="">По контексту</option><option>Клиент</option><option>Менеджер</option></select>
+      </label>`).join('')}</details>`;
+  }).join('');
   const ready = data.records.some(r => r.transcript || r.summary);
-  const edit = data.canEdit && (ready || data.analysis);
-  const analysis = edit ? `<label class="mt-analysis">Потребности клиента
-    <textarea name="analysis" maxlength="24000" placeholder="Добавьте потребности и договорённости или отредактируйте результат анализа">${esc(data.analysis || '')}</textarea></label>
-    ${ready ? '<button type="button" class="btn primary" id="meeting-ai" aria-live="polite">Выявить потребности клиента</button>' : ''}`
-    : data.analysis ? '<h3>Потребности клиента</h3><p>' + psText(data.analysis) + '</p>' : '';
+  const initial = data.analysis || data.draft || '';
+  const edit = data.canEdit && (ready || initial);
+  const analysis = edit || initial ? `<section class="mt-analysis">
+    <div class="mt-report-head"><strong>Потребности клиента</strong>
+      ${edit ? '<button type="button" class="mt-link" id="meeting-edit">Редактировать</button>' : ''}
+    </div>
+    <div class="mt-report" tabindex="0">${meetingReport(initial)}</div>
+    ${edit ? `<textarea name="analysis" aria-label="Потребности клиента" maxlength="24000" hidden
+      placeholder="Добавьте потребности и договорённости"></textarea>
+      <div class="mt-report-meta"><span role="status"></span>
+        <button type="button" class="mt-link" id="meeting-restore" hidden></button>
+      </div>` : ''}
+    <div class="mt-report-actions"><button type="button" class="btn" id="meeting-copy">Копировать анализ</button></div>
+    ${edit && ready ? '<button type="button" class="btn" id="meeting-ai" aria-live="polite"></button>' : ''}
+  </section>` : '';
   modal('Материалы встречи', '<div class="mt-content">' +
-    (sections || '<p>Ожидаем файлы с Диска. Обработка может занять до 24 часов.</p>') + analysis + '</div>',
+    (sections || '<p>После завершения встречи Яндекс обрабатывает запись, расшифровку и ИИ-конспект. По мере готовности материалы автоматически появятся в CRM. Это окно можно закрыть.</p>') + analysis + '</div>',
     edit ? 'Сохранить анализ' : '', async fd => {
       await request({action:'save', analysis:fd.get('analysis'), version:data.version});
       return 'saved';
     });
   const form = $('#modal-form');
   const dialog = $('#modal');
+  const field = form.elements.analysis;
+  const button = form.querySelector('#meeting-ai');
+  const preview = form.querySelector('.mt-report');
+  const toggle = form.querySelector('#meeting-edit');
+  const status = form.querySelector('.mt-report-meta span');
+  const copy = form.querySelector('#meeting-copy');
+  const submit = form.querySelector('[type=submit]');
+  const restore = form.querySelector('#meeting-restore');
+  if (copy) copy.onclick = async () => {
+    try {
+      const text = field ? field.value : initial;
+      const report = text.split(/\r?\n/).filter(line => !isMeetingSource(line)).join('\n');
+      await navigator.clipboard.writeText(report);
+      toast('Анализ скопирован');
+    } catch { toast('Браузер запретил копирование'); }
+  };
+  function updateReport() {
+    const value = field.value;
+    const filled = Boolean(value.trim());
+    const saved = value === data.analysis && filled;
+    const draft = value === data.draft && filled;
+    status.textContent = saved ? 'Анализ сохранён' : draft ? 'Черновик автоматически сохранён'
+      : value || initial ? 'Есть несохранённые изменения' : '';
+    status.classList.toggle('mt-saved', saved || draft);
+    copy.hidden = !filled;
+    submit.hidden = !filled && !data.analysis;
+    toggle.hidden = !filled;
+    toggle.textContent = field.hidden ? 'Редактировать' : 'Просмотр';
+    if (button && !button.disabled) {
+      const repeat = Boolean(filled || data.analysis || data.draft);
+      button.textContent = repeat ? 'Проанализировать повторно' : 'Выявить потребности клиента';
+      button.classList.toggle('primary', !repeat);
+    }
+  }
+  function setEditing(editing) {
+    field.hidden = !editing;
+    preview.hidden = editing;
+    if (!editing) {
+      preview.innerHTML = meetingReport(field.value);
+      preview.scrollTop = 0;
+    }
+    updateReport();
+  }
+  function showVersion(text) {
+    field.value = text;
+    setEditing(!text.trim());
+    restore.hidden = !data.analysis?.trim() || !data.draft?.trim() || data.analysis.trim() === data.draft.trim();
+    restore.textContent = text === data.analysis ? 'Открыть ИИ-черновик' : 'Открыть ручную редакцию';
+    restore.onclick = () => {
+      if (field.value !== text && !confirm('Заменить несохранённые правки?')) return;
+      showVersion(text === data.analysis ? data.draft : data.analysis);
+    };
+  }
+  if (edit) {
+    form.querySelector('.mt-report-actions').prepend(submit);
+    field.oninput = updateReport;
+    toggle.onclick = () => {
+      setEditing(field.hidden);
+      (field.hidden ? preview : field).focus();
+    };
+    showVersion(initial);
+  }
   dialog.scrollTop = 0;
   dialog.addEventListener('close', () => {
     for (const media of form.querySelectorAll('audio,video')) {
@@ -234,25 +337,36 @@ async function showMeetingMaterials(id) {
   }, {once:true});
   for (const section of form.querySelectorAll('[data-record]'))
     bindMeetingPlayer(section, data.records[section.dataset.record], id);
-  const button = form.querySelector('#meeting-ai');
   if (!button) return;
-  button.onclick = async () => {
-    const label = button.textContent;
-    const submit = form.querySelector('[type=submit]');
-    button.disabled = submit.disabled = true;
+  async function displayAnalysis(pending) {
+    button.disabled = submit.disabled = restore.disabled = toggle.disabled = field.readOnly = true;
     button.setAttribute('aria-busy','true');
     button.textContent = 'Анализируем встречу…';
     try {
-      const field = form.elements.analysis;
-      const result = await request({action:'analyze'});
-      if (!form.isConnected || !dialog.open || (field.value && !confirm('Заменить текущий текст черновиком?'))) return;
-      field.value = result.draft;
-      field.focus();
-    } catch (error) { if (form.isConnected) showFormError(error.message); }
+      const result = await pending;
+      if (!form.isConnected || !dialog.open) return;
+      data.version = result.version;
+      data.draft = result.draft;
+      showVersion(result.draft);
+      preview.focus();
+    } catch (error) { if (form.isConnected && dialog.open) showFormError(error.message); }
     finally {
-      button.disabled = submit.disabled = false;
+      if (pendingMeetingAnalyses.get(id) === pending) pendingMeetingAnalyses.delete(id);
+      button.disabled = submit.disabled = restore.disabled = toggle.disabled = field.readOnly = false;
       button.removeAttribute('aria-busy');
-      button.textContent = label;
+      updateReport();
     }
+  }
+  button.onclick = () => {
+    if (field.value && !confirm('Сформировать новый ИИ-черновик и заменить текст в редакторе?')) return;
+    const roles = {};
+    for (const section of form.querySelectorAll('[data-roles]')) {
+      const record = data.records[section.dataset.roles];
+      roles[record.key] = Array.from(section.querySelectorAll('select'), select => select.value);
+    }
+    const pending = request({action:'analyze', roles, version:data.version});
+    pendingMeetingAnalyses.set(id, pending);
+    return displayAnalysis(pending);
   };
+  if (pendingMeetingAnalyses.has(id)) await displayAnalysis(pendingMeetingAnalyses.get(id));
 }

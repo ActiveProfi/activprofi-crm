@@ -756,9 +756,11 @@ test('CRM-05: recording audit, incremental Disk import, permissions and analysis
   let destination = 'https://mds.storage.yandex.net.evil.example/file';
   const downloads = [];
   const prompts = [];
-  const empty = {needs:[], problems:[], solutions:[], budget:[], constraints:[], agreements:[], nextSteps:[]};
-  let respond = () => JSON.stringify(empty);
+  const empty = {overview:[],situation:[],needs:[],solutions:[],budget:[],risks:[],agreements:[],questions:[],actions:[]};
+  const example = {...empty,overview:[{text:'Тестовая встреча',refs:[1]}]};
+  let respond = () => JSON.stringify(example);
   const cfg = {telemostToken:'fake', ycApiKey:'test', ycFolderId:'test',
+    telemostAiProvider:'yandex',
     ycFetch:async (url, opts) => {
       const body = JSON.parse(opts.body);
       prompts.push(body);
@@ -836,46 +838,116 @@ test('CRM-05: recording audit, incremental Disk import, permissions and analysis
   assert.equal((await read({action:'analyze'}, ps)).status,403);
   assert.equal(prompts.length,0);
   const blank = (await analyze()).json.draft;
-  assert.equal(blank.match(/Нет данных в доступном тексте/g).length,7);
-  assert.match(blank,/7\. Открытые вопросы и следующие шаги/);
+  assert.match(blank,/Тестовая встреча/);
+  assert.equal((await read()).json.draft,blank);
+  assert.equal((await read()).json.version,1);
   assert.deepEqual(prompts[0].jsonSchema.schema.required,Object.keys(empty));
-  assert.equal(prompts[1].messages[1].text,data.records[1].transcript);
-  const save = {action:'save', analysis:'edited', version:0};
+  const input = JSON.parse(prompts[0].messages[1].text);
+  assert.deepEqual(input.lines.map(l=>l.text),['Hello','First','Second']);
+  assert.notEqual(input.lines[1].speaker,input.lines[2].speaker);
+  assert.equal(input.lines[2].speaker_peer_id,undefined);
+  const save = {action:'save', analysis:'edited', version:1};
   assert.equal((await read(save)).status,200);
-  assert.equal((await read(save)).status,409);
+  assert.equal((await read({...save,analysis:'stale'})).status,409);
   assert.equal((await read()).json.analysis,'edited');
+  await t.test('CRM-05: only a complete Disk scan with original files restores access', async () => {
+    const before = (await read()).json;
+    const original = files[0];
+    files.push({...original,path:'disk:/copy/'+original.name});
+    await sync(app.db,cfg,true);
+    assert.equal((await stream(sales)).status,409);
+    await sync(app.db,cfg,true);
+    assert.equal((await read()).status,409);
+    files.shift();
+    await sync(app.db,cfg,true);
+    assert.equal((await read()).status,409);
+    files.pop();
+    files.unshift(original);
+    await sync(app.db,cfg);
+    assert.equal((await read()).status,409);
+    await assert.rejects(sync(app.db,{...cfg,telemostFetch:async()=>new Response('',{status:503})},true));
+    assert.equal((await read()).status,409);
+    await sync(app.db,cfg,true);
+    assert.deepEqual((await read()).json,before);
+    assert.equal((await stream(sales)).status,206);
+    assert.equal((await stream(ps)).status,403);
+  });
   const {materials} = require('./telemost-materials.cjs');
   const groups = JSON.parse(app.db.get('SELECT materials FROM telemost_sessions WHERE id=?',item.id).materials);
-  const setRecords = value => app.db.run('UPDATE telemost_sessions SET materials=? WHERE id=?',JSON.stringify(value),item.id);
-  await t.test('CRM-05: long input, overlap, missing records and summary fallback', async () => {
-    const long = 'Нужна CRM. ' + 'а'.repeat(23600) + 'До мая.' + 'б'.repeat(600) + 'Бюджет 100 тысяч.';
-    setRecords({
-      '2026-12-18_120000':{transcript:{text:long},summary:{text:'Ignored'}},
-      '2026-12-18_130000':{audio:{}},
-      '2026-12-18_140000':{transcript:{text:' '},summary:{text:'Позвонить в среду.'}}
-    });
-    prompts.length = 0;
-    respond = text => JSON.stringify({...empty,
-      needs:['Нужна CRM.'].filter(q => text.includes(q)),
-      budget:['До мая.','Бюджет 100 тысяч.'].filter(q => text.includes(q)),
-      nextSteps:['Позвонить в среду.'].filter(q => text.includes(q))});
-    const {draft} = (await analyze()).json;
-    assert.equal(prompts.length,3);
-    assert.equal(prompts[0].messages[1].text + prompts[1].messages[1].text.slice(500),long);
-    assert.equal(prompts[2].messages[1].text,'Позвонить в среду.');
-    assert.equal(draft.match(/До мая/g).length,1);
-    assert.match(draft,/Нужна CRM/);
-    assert.match(draft,/Бюджет 100 тысяч/);
-    assert.match(draft,/Позвонить в среду/);
-    assert.match(draft,/запись пропущена/);
-    assert.match(draft,/только ИИ-конспект/);
+  await t.test('CRM-05: VseGPT uses the same prompt and draft, independent credentials and no fallback', async () => {
+    const calls = [];
+    const yandexCount = prompts.length;
+    const vse = {
+      ...cfg, telemostAiProvider:'vsegpt', vseGptBaseUrl:'https://api.vsegpt.ru/v1',
+      vseGptApiKey:'fake-vse', vseGptModel:'openai/gpt-6-luna-thinking-high',
+      vseGptFetch:async (url, opts) => {
+        calls.push({url, opts, body:JSON.parse(opts.body)});
+        return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(example)}}]});
+      }
+    };
+    const run = overrides => materials(app.db, {...vse,...overrides}, {id:'sales'},item.id,{action:'analyze'});
+    assert.equal((await run({ycApiKey:'',ycFolderId:''})).draft,blank);
+    assert.equal(calls.length,1);
+    for (const [i,call] of calls.entries()) {
+      assert.equal(call.url,'https://api.vsegpt.ru/v1/chat/completions');
+      assert.equal(call.opts.headers.Authorization,'Bearer fake-vse');
+      assert.equal(call.opts.redirect,'error');
+      assert.equal(call.body.model,vse.vseGptModel);
+      assert.equal(call.body.max_tokens,8192);
+      assert.deepEqual(call.body.messages,prompts[i].messages.map(({role,text})=>({role,content:text})));
+    }
+    for (const bad of [{telemostAiProvider:'other'},{vseGptApiKey:''},{vseGptModel:''},{vseGptBaseUrl:'https://example.org'}])
+      await assert.rejects(run(bad), e=>e.status===400);
+    assert.equal(calls.length,1);
+    for (const [result,status] of [
+      [new Response('private',{status:401}),422],
+      [new Response('',{status:429}),429],
+      [Response.json({choices:[{finish_reason:'length',message:{content:JSON.stringify(empty)}}]}),422],
+      [Response.json({choices:[{finish_reason:'stop',message:{content:'{}'}}]}),422]
+    ]) await assert.rejects(run({vseGptFetch:async()=>result}), e=>e.status===status && !e.message.includes('private'));
+    assert.equal(prompts.length,yandexCount);
     assert.equal((await read()).json.analysis,'edited');
   });
-  await t.test('CRM-05: reject partial or invented output and oversized input without overwriting', async () => {
-    for (const invalid of ['{"needs":','{}',JSON.stringify({...empty,budget:['Миллион']})]) {
-      respond = text => text.includes('Бюджет') ? invalid : JSON.stringify(empty);
+  const setRecords = value => app.db.run('UPDATE telemost_sessions SET materials=? WHERE id=?',JSON.stringify(value),item.id);
+  await t.test('CRM-05: attribution, grounding and incomplete sources', async () => {
+    respond = () => JSON.stringify({...empty,needs:[{text:'Second',refs:[3]}]});
+    const roles = {[data.records[1].key]:['Менеджер','Клиент']};
+    assert.match((await read({action:'analyze',roles})).json.draft,/A · Участник 2 · 00:00:43/);
+    assert.match(JSON.parse(prompts.at(-1).messages[1].text).lines[2].speaker,/Клиент/);
+    respond = () => JSON.stringify({budget:[{text:'30 000 ₽, 12,5%, 10 дней, 19.12.2026',refs:['1',999]}],
+      needs:['3 магазина',{text:'Задача',refs:[999]}], extra:true});
+    const partial = (await analyze()).json;
+    assert.match(partial.draft,/30 000 ₽, 12,5%, 10 дней, 19.12.2026/);
+    assert.match(partial.draft,/3 магазина/);
+    assert.doesNotMatch(partial.draft,/999|\[\]/);
+    assert.equal((await read()).json.draft,partial.draft);
+    for (const bad of ['{','{}',JSON.stringify(empty)]) {
+      respond = () => bad;
       assert.equal((await analyze()).status,422);
     }
+    assert.equal((await read()).json.draft,partial.draft);
+    assert.equal((await read()).json.analysis,'edited');
+    assert.equal((await read({action:'analyze',version:0})).status,409);
+    const long = 'начало ' + 'а'.repeat(25000) + ' конец';
+    setRecords({
+      '2026-12-18_120000':{transcript:{text:long}},
+      '2026-12-18_130000':{audio:{}},
+      '2026-12-18_140000':{summary:{text:'Позвонить в среду.'}}
+    });
+    prompts.length = 0;
+    respond = text => {
+      const {lines} = JSON.parse(text);
+      const agreements = lines.filter(l=>l.text.includes('среду')).map(l=>({text:l.text,refs:[l.id]}));
+      return JSON.stringify({...empty,agreements});
+    };
+    const {draft} = (await analyze()).json;
+    assert.equal(prompts.length,3);
+    const chunks = prompts.map(p=>JSON.parse(p.messages[1].text));
+    assert.equal(chunks.slice(0,2).flatMap(p=>p.lines).slice(0,3).map(l=>l.text).join(''),long);
+    assert.equal(chunks[2].findings.length,2);
+    assert.match(draft,/Позвонить в среду/);
+    assert.match(draft,/запись пропущена/);
+    assert.match(draft,/только конспект/);
     prompts.length = 0;
     setRecords({'2026-12-18_120000':{transcript:{text:'я'.repeat(300000)}}});
     assert.equal((await analyze()).status,413);

@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS outbox (
 CREATE TABLE IF NOT EXISTS telemost_sessions (
   id TEXT PRIMARY KEY, client TEXT NOT NULL, actor TEXT NOT NULL, confirmed TEXT NOT NULL,
   mode TEXT NOT NULL, room TEXT NOT NULL, materials TEXT NOT NULL DEFAULT '{}',
-  analysis TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 0
+  analysis TEXT NOT NULL DEFAULT '', analysis_draft TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS communications (
   id TEXT PRIMARY KEY,
@@ -212,6 +212,8 @@ function wrap(raw) {
 
 function migrate(db) {
   db.exec(SCHEMA);
+  if (!db.all('PRAGMA table_info(telemost_sessions)').some(column => column.name === 'analysis_draft'))
+    db.exec("ALTER TABLE telemost_sessions ADD COLUMN analysis_draft TEXT NOT NULL DEFAULT ''");
   const done = db.get('SELECT id FROM schema_migrations WHERE id = ?', '001-initial');
   if (!done) db.run('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', '001-initial', new Date().toISOString());
   // Старые базы созданы без колонки этапа разработки. Новые получают её сразу в SCHEMA.
