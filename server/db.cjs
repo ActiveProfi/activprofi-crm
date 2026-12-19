@@ -211,9 +211,11 @@ function wrap(raw) {
 }
 
 function migrate(db) {
+  return db.transaction(() => applyMigrations(db));
+}
+
+function applyMigrations(db) {
   db.exec(SCHEMA);
-  if (!db.all('PRAGMA table_info(telemost_sessions)').some(column => column.name === 'analysis_draft'))
-    db.exec("ALTER TABLE telemost_sessions ADD COLUMN analysis_draft TEXT NOT NULL DEFAULT ''");
   const done = db.get('SELECT id FROM schema_migrations WHERE id = ?', '001-initial');
   if (!done) db.run('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', '001-initial', new Date().toISOString());
   // Старые базы созданы без колонки этапа разработки. Новые получают её сразу в SCHEMA.
@@ -430,6 +432,23 @@ function migrate(db) {
     CREATE INDEX IF NOT EXISTS idx_project_client_log_project ON project_client_log(project_id, id);
   `);
   if (!db.get('SELECT id FROM schema_migrations WHERE id = ?', '011-project-chat')) db.run('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', '011-project-chat', new Date().toISOString());
+
+  const columns = db.all('PRAGMA table_info(telemost_sessions)');
+  if (!columns.some(column => column.name === 'analysis_draft'))
+    db.exec("ALTER TABLE telemost_sessions ADD COLUMN analysis_draft TEXT NOT NULL DEFAULT ''");
+  verifyTelemost(db);
+  db.run('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)',
+    '012-telemost-sessions', new Date().toISOString());
 }
 
-module.exports = {openDatabase, migrate, SCHEMA};
+function verifyTelemost(db) {
+  const columns = db.all('PRAGMA table_info(telemost_sessions)');
+  for (const name of ['id','client','actor','confirmed','mode','room','materials','analysis','analysis_draft','version']) {
+    const column = columns.find(c => c.name === name);
+    if (!column || column.type.toUpperCase() !== (name === 'version' ? 'INTEGER' : 'TEXT') ||
+        (name === 'id' ? column.pk !== 1 : !column.notnull))
+      throw new Error('Несовместимая схема telemost_sessions.' + name);
+  }
+}
+
+module.exports = {openDatabase, wrap, migrate, applyMigrations, verifyTelemost, SCHEMA};

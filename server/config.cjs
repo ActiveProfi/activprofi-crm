@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 // Подхватывает .env, но не затирает переменные, которые уже заданы в системе.
-function loadEnv(file = path.resolve(process.cwd(), '.env')) {
+function loadEnv(file = path.resolve(process.cwd(), '.env'), target = process.env) {
   if (!fs.existsSync(file)) return;
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
     const trimmed = line.trim();
@@ -12,7 +12,7 @@ function loadEnv(file = path.resolve(process.cwd(), '.env')) {
     const key = trimmed.slice(0, index).trim();
     let value = trimmed.slice(index + 1).trim();
     if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
-    if (process.env[key] === undefined) process.env[key] = value;
+    if (target[key] === undefined) target[key] = value;
   }
 }
 

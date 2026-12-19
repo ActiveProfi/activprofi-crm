@@ -277,7 +277,10 @@ async function route(req, res, db, cfg) {
     return;
   }
 
-  if (pathname === '/api/health' && method === 'GET') return send(res, 200, {ok: true});
+  if (pathname === '/api/health' && method === 'GET') {
+    if (cfg.instance) res.setHeader('X-CRM-Instance', cfg.instance);
+    return send(res, 200, {ok: true});
+  }
 
   if (pathname === '/api/integrations/leads' && method === 'POST') {
     const header = req.headers['x-api-key'] || '';
@@ -1081,7 +1084,8 @@ function start(overrides = {}) {
   cfg.host = exposure.host;
   cfg.port = exposure.port;
   const db = openDatabase(cfg.databasePath);
-  migrate(db);
+  if (cfg.existingOnly) require('./update.cjs').checkReady(db);
+  else migrate(db);
   ensureBoot(db, cfg);
   const telegram = createTelegram({db, M, store, fetchImpl: globalThis.fetch, envToken: cfg.telegramBotToken || '', mock: cfg.telegramMock === true || cfg.telegramMock === '1', canSeeClient: (user, clientId) => presale.canSeeClientChat(db, user, clientId)});
   telegramByDb.set(db, telegram);
