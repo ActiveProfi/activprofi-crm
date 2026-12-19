@@ -693,6 +693,9 @@ test('Telemost deal: manual and automated meetings, permissions and parallel req
   const sales = await login(app.port, 'elena', 'elena-pass-1');
   const ps = await login(app.port, 'petr', 'petr-pass-1');
   const post = (body, cookie = sales) => request(app.port, 'POST', '/api/clients/anna/telemost', {cookie, body});
+  const roster = store.load(app.db);
+  roster.users.find(u => u.id === 'sales').active = false;
+  store.save(app.db, roster);
   assert.equal((await post({}, ps)).status, 403);
   assert.equal((await post({link:'https://example.test/'})).status, 400);
   assert.equal((await post({})).status, 400);

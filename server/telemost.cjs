@@ -97,9 +97,15 @@ async function once(db, key, create, save, choice) {
   }
 }
 
+// The workspace hides accountDisabled from non-admins. active only controls lead distribution.
+function meetingAccountEnabled(db, id) {
+  const row = db.get('SELECT data FROM users WHERE id=?', id);
+  return !!row && !JSON.parse(row.data).accountDisabled;
+}
+
 function checkDeal(state, actor, id, previousId) {
   const client = state.clients.find(item => item.id === id);
-  if (!client || actor.active === false || !M.has(state, actor, 'clients.edit') ||
+  if (!client || actor.accountDisabled || !M.has(state, actor, 'clients.edit') ||
       !Communications.allowed(state, actor, 'client', id)) throw new HttpError(403, 'Нет доступа к встречам клиента');
   const latest = state.communications.findLast(item => item.entityType === 'client' && item.entityId === id &&
     item.kind === 'meeting' && item.provider === 'telemost' && item.link && Communications.validMeeting(item));
@@ -113,7 +119,7 @@ async function deal(db, user, id, input, ctx) {
   const previous = input?.previousId ?? '';
   // The session summary omits individual permission overrides.
   const actor = current.state.users.find(person => person.id === user.id);
-  if (!actor) throw new HttpError(403, 'Нет доступа к встречам клиента');
+  if (!actor || !meetingAccountEnabled(db, actor.id)) throw new HttpError(403, 'Нет доступа к встречам клиента');
   const client = checkDeal(current.state, actor, id, previous);
   const manual = input?.link !== undefined;
   const link = manual ? validLink(input.link, 400) : '';
@@ -139,4 +145,4 @@ async function deal(db, user, id, input, ctx) {
   return once(db, key, async () => ({href:await createRoom(ctx, client.ownerId, choice.mode === 'yes'), audit:choice}), save, choice);
 }
 
-module.exports = {MeetingError, deal, createRoom, once, decision, register};
+module.exports = {MeetingError, deal, createRoom, once, decision, register, meetingAccountEnabled};

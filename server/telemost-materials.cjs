@@ -1,4 +1,5 @@
 const {HttpError} = require('./errors.cjs');
+const {meetingAccountEnabled} = require('./telemost.cjs');
 const {Communications, M} = require('./models.cjs');
 const {workspacePayload} = require('./guard.cjs');
 const notify = require('./notify.cjs');
@@ -162,7 +163,7 @@ function access(db, user, id, edit) {
   const {state} = workspacePayload(db, user);
   const actor = state.users.find(x => x.id === user.id);
   const row = db.get("SELECT * FROM telemost_sessions WHERE id=? AND mode='yes'", id);
-  if (!row || !actor || actor.active === false || !state.communications.some(x => x.id === id) ||
+  if (!row || !actor || !meetingAccountEnabled(db, actor.id) || !state.communications.some(x => x.id === id) ||
       !Communications.allowed(state, actor, 'client', row.client) || (edit && !M.has(state, actor, 'clients.edit')))
     throw new HttpError(403, 'Нет доступа к материалам');
   if (!unique(db, row)) throw new HttpError(409, 'Проверьте привязку комнаты к карточке');

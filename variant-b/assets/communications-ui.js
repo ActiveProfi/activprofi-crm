@@ -166,9 +166,15 @@ function bindMeetingPlayer(section, record, id) {
   const slot = section.querySelector('.mt-player');
   const choices = section.querySelectorAll('[data-play]');
   let player;
+  let update;
+  const failed = () => update('Не удалось открыть запись. Проверьте доступ и повторите попытку.');
   function play(kind, offset) {
     if (player?.localName !== kind || player.error) {
-      player?.pause();
+      if (player) {
+        player.pause();
+        player.removeAttribute('src');
+        player.load();
+      }
       const url = '/api/telemost/' + encodeURIComponent(id) + '/media/' + encodeURIComponent(record.key) + '/' + kind;
       slot.innerHTML = `<div class="mt-tools">
         <a download href="${esc(url)}?download=1">↓ Скачать ${kind === 'video' ? 'видео' : 'аудио'}</a>
@@ -178,9 +184,23 @@ function bindMeetingPlayer(section, record, id) {
       player = document.createElement(kind);
       player.controls = true;
       player.playsInline = true;
-      player.onerror = event => {
-        if (event.target === player) slot.querySelector('[role=status]').textContent = 'Не удалось открыть запись. Проверьте доступ и повторите попытку.';
+      const current = player;
+      const status = slot.querySelector('[role=status]');
+      const loading = kind === 'video' ? 'Загрузка видео…' : 'Загрузка аудио…';
+      update = (message = '', busy = false) => {
+        if (current !== player || !slot.isConnected) return;
+        status.classList.toggle('mt-loading', busy);
+        status.textContent = message;
+        for (const button of choices) button.disabled = busy && button.dataset.play === kind;
       };
+      player.onerror = () => { if (current === player) failed(); };
+      player.onwaiting = () => {
+        if (current === player && !current.paused && !current.error) update(current.readyState ? 'Буферизация…' : loading, true);
+      };
+      player.onplaying = player.onpause = player.onended = () => {
+        if (current === player && !current.error) update();
+      };
+      update(loading, true);
       slot.prepend(player);
       player.src = url;
       slot.querySelector('select').onchange = e => { player.playbackRate = Number(e.target.value); };
@@ -191,8 +211,13 @@ function bindMeetingPlayer(section, record, id) {
       player.currentTime = offset;
       player.scrollIntoView({block:'nearest'});
     }
-    player.play().catch(error => {
-      if (error.name === 'NotAllowedError') toast('Нажмите воспроизведение в плеере');
+    const active = player;
+    active.play().catch(error => {
+      if (active !== player || !slot.isConnected || !active.hasAttribute('src') || error.name === 'AbortError') return;
+      if (error.name === 'NotAllowedError') {
+        update();
+        toast('Нажмите воспроизведение в плеере');
+      } else failed();
     });
   }
   for (const button of choices) button.onclick = () => play(button.dataset.play);
@@ -230,8 +255,47 @@ function meetingReport(text) {
 const pendingMeetingAnalyses = new Map();
 
 async function showMeetingMaterials(id) {
-  const request = body => presaleApi('/api/telemost/' + encodeURIComponent(id) + '/materials', {method:'POST', body});
-  const data = await request({});
+  const dialog = $('#modal');
+  if (dialog.open) return;
+  const request = (body, signal) => presaleApi('/api/telemost/' + encodeURIComponent(id) + '/materials', {method:'POST', body, signal});
+  modal('Материалы встречи', '<div class="mt-content"><div class="mt-loading" role="status">Загружаем материалы…</div></div>', '', () => false);
+  const pending = $('#modal-form');
+  const isCurrent = () => dialog.open && pending === $('#modal-form');
+  const load = async () => {
+    const container = pending.querySelector('.mt-content');
+    const trigger = document.querySelector('[data-action="telemost-materials"][data-id="' + CSS.escape(id) + '"]');
+    if (trigger) trigger.disabled = true;
+    const controller = new AbortController();
+    const cancel = () => { if (!isCurrent()) controller.abort(); };
+    dialog.addEventListener('close', cancel);
+    try {
+      const data = await request({}, controller.signal);
+      if (isCurrent()) return renderMeetingMaterials(id, data, request);
+    } catch (error) {
+      if (!isCurrent()) return;
+      const message = container.querySelector('[role=status]');
+      message.classList.remove('mt-loading');
+      message.textContent = error.message || 'Не удалось загрузить материалы';
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn';
+      retry.textContent = 'Повторить';
+      retry.onclick = () => {
+        retry.remove();
+        message.classList.add('mt-loading');
+        message.textContent = 'Загружаем материалы…';
+        load();
+      };
+      container.append(retry);
+    } finally {
+      dialog.removeEventListener('close', cancel);
+      if (trigger) trigger.disabled = false;
+    }
+  };
+  return load();
+}
+
+async function renderMeetingMaterials(id, data, request) {
   const sections = data.records.map((record,index) => {
     const content = meetingRecord(record,index);
     if (!data.canEdit || !record.speakers?.length) return content;
@@ -258,7 +322,7 @@ async function showMeetingMaterials(id) {
     ${edit && ready ? '<button type="button" class="btn" id="meeting-ai" aria-live="polite"></button>' : ''}
   </section>` : '';
   modal('Материалы встречи', '<div class="mt-content">' +
-    (sections || '<p>После завершения встречи Яндекс обрабатывает запись, расшифровку и ИИ-конспект. По мере готовности материалы автоматически появятся в CRM. Это окно можно закрыть.</p>') + analysis + '</div>',
+    (sections || '<p class="mt-loading mt-waiting" role="status">После завершения встречи Яндекс обрабатывает запись, расшифровку и ИИ-конспект. По мере готовности материалы автоматически появятся в CRM. Это окно можно закрыть.</p>') + analysis + '</div>',
     edit ? 'Сохранить анализ' : '', async fd => {
       const analysis = fd.get('analysis');
       if (!analysis.trim() && !confirm('Удалить анализ потребностей клиента и ИИ-черновик? Это действие нельзя отменить.')) return false;
@@ -267,6 +331,7 @@ async function showMeetingMaterials(id) {
     });
   const form = $('#modal-form');
   const dialog = $('#modal');
+  form.querySelector('button')?.focus({preventScroll:true});
   const field = form.elements.analysis;
   const button = form.querySelector('#meeting-ai');
   const preview = form.querySelector('.mt-report');

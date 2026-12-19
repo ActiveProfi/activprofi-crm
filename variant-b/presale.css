@@ -82,6 +82,9 @@
 .mt-analysis textarea { box-sizing:border-box; width:100%; min-height:145px; padding:14px; font-family:inherit; font-size:16px; line-height:1.55; font-weight:400; resize:vertical; border:1px solid #aac3d4; border-radius:8px; }
 #meeting-ai { width:100%; min-height:44px; }
 #meeting-ai[aria-busy="true"] { display:flex; align-items:center; justify-content:center; gap:8px; cursor:progress; }
+.mt-loading { display:flex; align-items:center; justify-content:center; gap:8px; padding:16px 0; }
+.mt-waiting { justify-content:flex-start; padding:0; }
+.mt-loading::before,
 #meeting-ai[aria-busy="true"]::before {
   content:'';
   flex:none;
@@ -95,4 +98,7 @@
 @keyframes mt-spin {
   from { transform:rotate(0turn); }
   to { transform:rotate(1turn); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mt-loading::before { animation:none; }
 }

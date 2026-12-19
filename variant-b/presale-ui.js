@@ -14,6 +14,7 @@ const PRESALE_MARKS = [['open', 'Спросить'], ['known', 'Уже изве�
 
 async function presaleApi(path, options = {}) {
   const response = await fetch(path, {
+    signal: options.signal,
     method: options.method || 'GET',
     credentials: 'same-origin',
     headers: {'Content-Type': 'application/json', 'X-Requested-With': 'ActivProfi'},
