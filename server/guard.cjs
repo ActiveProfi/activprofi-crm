@@ -297,7 +297,7 @@ function applyPipelines(state, user, incoming) {
     const local = new Set();
     for (const stage of pipeline.stages) {
       if (!stage?.id || !String(stage.name || '').trim()) throw new HttpError(400, 'Проверьте этап');
-      if (!['open', 'won', 'lost'].includes(stage.kind)) throw new HttpError(400, 'Некорректный тип этапа');
+      if (!['open', 'won', 'lost', 'done'].includes(stage.kind)) throw new HttpError(400, 'Некорректный тип этапа');
       if (local.has(stage.id)) throw new HttpError(400, 'Повторяется этап');
       local.add(stage.id);
       stageIds.add(stage.id);
@@ -485,12 +485,39 @@ function applyClients(state, user, presented, incoming) {
     assertContactShape(nextClient);
     forgetClient(index, current);
     rememberClient(index, nextClient);
+    if (Object.hasOwn(nextClient, 'archived') && nextClient.archived) {
+      nextClient.archived = true;
+      nextClient.archivedAt = String(nextClient.archivedAt || current.archivedAt || new Date().toISOString());
+    } else {
+      nextClient.archived = false;
+      delete nextClient.archivedAt;
+    }
     const previousProject = current.project;
     Object.assign(current, nextClient);
+    if (!current.archived) {
+      delete current.archived;
+      delete current.archivedAt;
+    }
     if ((!current.project || !state.projects.some(item => item.id === current.project)) && previousProject && state.projects.some(item => item.id === previousProject)) {
       current.project = previousProject;
     }
     handoverProject(state, current, user);
+  }
+  for (const [id] of prev) {
+    if (next.has(id)) continue;
+    if (user.role !== 'admin') throw new HttpError(403, 'Удалять карточки клиентов может только администратор');
+    const idx = state.clients.findIndex(item => item.id === id);
+    if (idx >= 0) {
+      forgetClient(index, state.clients[idx]);
+      state.clients.splice(idx, 1);
+      const hasMsg = new Set((state.externalMessages || []).map(m => m.conversationId));
+      state.conversations = (state.conversations || []).filter(conv => {
+        if (conv.clientId !== id) return true;
+        if (!hasMsg.has(conv.id)) return false;
+        conv.clientId = '';
+        return true;
+      });
+    }
   }
 }
 
@@ -508,6 +535,7 @@ function applyBatches(state, user, presented, incoming) {
     }
     if (!same(before, batch)) {
       if (!can) throw new HttpError(403, 'Изменение базы лидов недоступно');
+      if (!String(batch?.name || '').trim()) throw new HttpError(400, 'Укажите название базы');
       const index = state.leadBatches.findIndex(item => item.id === id);
       if (index >= 0) state.leadBatches[index] = batch;
     }

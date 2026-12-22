@@ -81,3 +81,12 @@ body.is-funnel-dragging{overflow:hidden}
   .funnel-hint{font-size:12px}
   .page-head{flex-wrap:wrap}
 }
+
+.archive-toggle{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid var(--line,#d8e0e8);border-radius:8px;background:var(--card,#fff);font-size:13px;cursor:pointer;user-select:none}
+.archive-toggle input{margin:0;cursor:pointer}
+.client-channels{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0 12px;padding:10px 12px;border:1px solid var(--line,#d8e0e8);border-radius:10px;background:rgba(43,124,154,.04)}
+.client-channels small{font-size:12px;font-weight:600;color:var(--muted,#5c6a7a);margin-right:2px}
+.client-channels .actions{margin:0;gap:6px}
+.client-channels a.btn{text-decoration:none}
+.lead-row-actions{display:flex;flex-wrap:wrap;gap:4px}
+.lead-row-actions .btn{padding:4px 8px;font-size:12px}
