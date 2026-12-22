@@ -75,6 +75,19 @@ function createMemoryMock() {
         sent.push({chat_id: String(body.chat_id), text: body.text});
         return {ok: true, result: message};
       }
+      if (method === 'sendDocument') {
+        const fileName = body.file_name || 'file';
+        const message = {
+          message_id: nextId++,
+          date: Math.floor(Date.now() / 1000),
+          chat: {id: body.chat_id, type: 'supergroup'},
+          caption: body.caption || '',
+          document: {file_id: 'mock_doc_' + nextId, file_name: fileName},
+          from: {id: 100, is_bot: true, first_name: 'АктивПрофи'},
+        };
+        sent.push({method: 'sendDocument', chat_id: String(body.chat_id), caption: body.caption || '', file_name: fileName, size: body.size || 0});
+        return {ok: true, result: message};
+      }
       if (method === 'getFile') return {ok: true, result: {file_id: body.file_id, file_path: 'docs/note.txt'}};
       // Учебный режим: группы для окна «Подключить Telegram-группу» задаются через memory.chats / memory.members.
       if (method === 'getChat') {
@@ -437,20 +450,48 @@ function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false, c
     return {ok: true, label};
   }
 
+  async function callMultipart(method, fields, file) {
+    if (memory) {
+      return memory.call(method, {...fields, file_name: file.name, mime: file.mime, size: file.bytes?.length || 0});
+    }
+    const current = token();
+    if (!current) throw new HttpError(400, 'Telegram-бот не подключён');
+    const form = new FormData();
+    for (const [k, v] of Object.entries(fields || {})) {
+      if (v !== undefined && v !== null) form.append(k, String(v));
+    }
+    const blob = new Blob([file.bytes], {type: file.mime || 'application/octet-stream'});
+    form.append('document', blob, file.name || 'file');
+    const response = await fetchImpl('https://api.telegram.org/bot' + current + '/' + method, {method: 'POST', body: form});
+    const data = await response.json().catch(() => ({ok: false}));
+    if (!response.ok || !data.ok) throw new HttpError(502, 'Telegram не принял файл');
+    return data;
+  }
+
   async function send(user, chatId, text, options = {}) {
     if (!options.known) assertSee(user, chatId);
     else if (!chatById(String(chatId))) throw new HttpError(404, 'Бот ещё не видел этот чат');
     const body = String(text || '').trim();
-    if (!body) throw new HttpError(400, 'Введите сообщение');
+    const file = options.file || null;
+    if (!body && !file) throw new HttpError(400, 'Введите сообщение или прикрепите файл');
     if (body.length > 3500) throw new HttpError(400, 'Сообщение длиннее 3500 символов');
-    const signed = user.name + ':\n' + body;
-    const data = await call('sendMessage', {chat_id: chatId, text: signed});
+    const signed = body ? (user.name + ':\n' + body) : (user.name + ': ' + file.name);
+    let data;
+    if (file) {
+      const caption = body ? signed.slice(0, 1024) : (user.name + ': ' + file.name).slice(0, 1024);
+      data = await callMultipart('sendDocument', {chat_id: String(chatId), caption}, file);
+    } else {
+      data = await call('sendMessage', {chat_id: chatId, text: signed});
+    }
     const message = data.result;
     upsertChat(message.chat || {id: chatId, type: 'supergroup', title: chatById(chatId)?.title || 'Группа'});
     const sentAt = new Date((message.date || Math.floor(Date.now() / 1000)) * 1000).toISOString();
+    const kind = file ? 'document' : 'text';
+    const fileId = file ? (message.document?.file_id || '') : '';
+    const fileName = file ? (file.name || message.document?.file_name || '') : '';
     db.run(
       'INSERT INTO telegram_messages (chat_id, message_id, tg_user_id, tg_username, tg_name, crm_user_id, text, kind, file_id, file_name, reply_to, edited, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)',
-      String(chatId), String(message.message_id), '', '', user.name, user.id, signed, 'text', '', '', '', sentAt,
+      String(chatId), String(message.message_id), '', '', user.name, user.id, signed, kind, fileId, fileName, '', sentAt,
     );
     markRead(user, chatId);
     return messages(user, chatId);
@@ -499,7 +540,8 @@ function createTelegram({db, M, store, fetchImpl, envToken = '', mock = false, c
     if (timer) clearTimeout(timer);
   }
 
-  return {token, connected, mask: () => maskToken(token()), botUsername: () => botUsername, call, pollOnce, applyUpdate, status, overview, setToken, visibleChats, linkChat, unlinkChat, askLink, messages, markRead, send, sendProject, sendKnownChat: (user, chatId, text) => send(user, chatId, text, {known: true}), file, seedDemo, start, stop, memory, canSeeChat};
+  return {token, connected, mask: () => maskToken(token()), botUsername: () => botUsername, call, pollOnce, applyUpdate, status, overview, setToken, visibleChats, linkChat, unlinkChat, askLink, messages, markRead, send, sendProject, sendKnownChat: (user, chatId, text, options = {}) => send(user, chatId, text, {...options, known: true}),
+    canSee: (user, chatId) => { try { assertSee(user, chatId); return true; } catch { return false; } }, file, seedDemo, start, stop, memory, canSeeChat};
 }
 
 module.exports = {createTelegram, createMemoryMock, maskToken, cleanTelegramLogin, GROUP_TYPES};

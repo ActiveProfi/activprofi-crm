@@ -26,6 +26,7 @@ const presale = require('./presale.cjs');
 const telemostMaterials = require('./telemost-materials.cjs');
 const telemost = require('./telemost.cjs');
 const projectChat = require('./project-chat.cjs');
+const chatFiles = require('./chat-files.cjs');
 const tgGroup = require('./tg-group.cjs');
 const employees = require('./employees.cjs');
 const {imapSettings, createMailInbox} = require('./imap.cjs');
@@ -35,7 +36,7 @@ const sipuniByDb = new WeakMap();
 const inboxByDb = new WeakMap();
 
 function presaleCtx(db, cfg) {
-  return {
+  return {databasePath: cfg.databasePath, 
     mailConfigured: currentMailer(cfg).settings.configured,
     inbox: inboxByDb.get(db),
     telemostToken: cfg.telemostToken || '',
@@ -47,6 +48,7 @@ function presaleCtx(db, cfg) {
 }
 
 function currentMailer(cfg) {
+  if (cfg.mailer) return cfg.mailer;
   const smtp = cfg.smtp || {};
   return createSmtp({settings: mailSettings({
     SMTP_HOST: smtp.host || '',
@@ -749,7 +751,7 @@ async function route(req, res, db, cfg) {
     if (pathname === '/api/telegram/client-send' && method === 'POST') {
       const body = await readJson(req, 32 * 1024);
       try {
-        return send(res, 200, await outbound.sendTelegram(db, session.user, bot, body));
+        return send(res, 200, await outbound.sendTelegram(db, session.user, bot, body, {databasePath: cfg.databasePath, telegram: bot}));
       } catch (error) {
         if (error.payload) return send(res, error.status || 400, {error: error.message, ...error.payload});
         throw error;
@@ -758,7 +760,12 @@ async function route(req, res, db, cfg) {
     if (pathname === '/api/telegram/messages' && method === 'GET') return send(res, 200, {messages: bot.messages(session.user, url.searchParams.get('chatId'))});
     if (pathname === '/api/telegram/messages' && method === 'POST') {
       const body = await readJson(req, 32 * 1024);
-      return send(res, 200, {messages: await bot.send(session.user, body.chatId, body.text)});
+      let file = null;
+      if (body.fileId) {
+        file = chatFiles.download(db, cfg.databasePath, session.user, String(body.fileId), {telegram: bot});
+        if (file.scope !== 'telegram' || String(file.refId) !== String(body.chatId)) throw new HttpError(403, 'Файл не относится к этому чату');
+      }
+      return send(res, 200, {messages: await bot.send(session.user, body.chatId, body.text, file ? {file} : {})});
     }
     if (pathname === '/api/telegram/read' && method === 'POST') {
       const body = await readJson(req, 8 * 1024);
@@ -944,11 +951,32 @@ async function route(req, res, db, cfg) {
     const session = requireUser(db, req);
     const body = await readJson(req, 64 * 1024);
     try {
-      return send(res, 200, await outbound.sendEmail(db, session.user, currentMailer(cfg), body));
+      return send(res, 200, await outbound.sendEmail(db, session.user, currentMailer(cfg), body, {databasePath: cfg.databasePath, telegram: telegramByDb.get(db)}));
     } catch (error) {
       if (error.payload) return send(res, error.status || 400, {error: error.message, ...error.payload});
       throw error;
     }
+  }
+
+  if (pathname === '/api/chat-files' && method === 'POST') {
+    const session = requireUser(db, req);
+    const body = await readJson(req, 22 * 1024 * 1024);
+    const result = chatFiles.upload(db, cfg.databasePath, session.user, body, {telegram: telegramByDb.get(db)});
+    return send(res, 201, result);
+  }
+  if (pathname.startsWith('/api/chat-files/') && method === 'GET') {
+    const session = requireUser(db, req);
+    const id = decodeURIComponent(pathname.slice('/api/chat-files/'.length));
+    const file = chatFiles.download(db, cfg.databasePath, session.user, id, {telegram: telegramByDb.get(db)});
+    res.writeHead(200, {
+      'Content-Type': file.mime || 'application/octet-stream',
+      'Content-Length': file.bytes.length,
+      'Content-Disposition': chatFiles.contentDisposition(file.name),
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end(file.bytes);
+    return;
   }
 
   if (pathname === '/api/project-chat/inbox' && method === 'GET') {
@@ -966,9 +994,9 @@ async function route(req, res, db, cfg) {
     if (part === 'chat-summary' && !sub && method === 'GET') return send(res, 200, projectChat.summary(db, session.user, id));
     if (part === 'discussion') {
       if (!sub && method === 'GET') return send(res, 200, projectChat.discussion(db, session.user, id));
-      if (!sub && method === 'POST') return send(res, 201, projectChat.postDiscussion(db, session.user, id, await readJson(req, 32 * 1024)));
+      if (!sub && method === 'POST') return send(res, 201, projectChat.postDiscussion(db, session.user, id, await readJson(req, 32 * 1024), {databasePath: cfg.databasePath}));
       if (sub === 'read' && method === 'POST') return send(res, 200, projectChat.markDiscussionRead(db, session.user, id));
-      if (sub && !chatMatch[4] && method === 'DELETE') return send(res, 200, projectChat.deleteDiscussion(db, session.user, id, sub));
+      if (sub && !chatMatch[4] && method === 'DELETE') return send(res, 200, projectChat.deleteDiscussion(db, session.user, id, sub, {databasePath: cfg.databasePath}));
     }
     if (part === 'client-chat') {
       const ctx = presaleCtx(db, cfg);
