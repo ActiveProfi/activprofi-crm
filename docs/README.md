@@ -29,10 +29,10 @@
 
 Перед настройкой стенда Codex сверяет согласованную ревизию и состав поставки. Клон содержит только опубликованные изменения. Для проверки механизма обновления нужны `server/update.cjs` и команда `update` в package.json.
 
-1. Для работы с принятой версией CRM-05 на новом компьютере с Git и Node.js 24 выполните команды ниже. Если клон уже есть, сначала проверьте `git status -sb`. Сохраните локальные изменения, затем из корня клона выполните `git fetch origin`, `git switch feature/telemost-integration` и `git pull --ff-only`. При расхождении истории остановитесь и разберите изменения.
+1. Для разработки CRM-06 на новом компьютере с Git и Node.js 24 выполните команды ниже. Если клон уже есть, сначала проверьте `git status -sb`. Сохраните локальные изменения, затем из корня клона выполните `git fetch origin`, `git switch feature/drawio-integration` и `git pull --ff-only`. При расхождении истории остановитесь и разберите изменения. Для отдельной копии принятой CRM-05 используйте в команде клонирования `--branch crm-05-complete` (режим detached HEAD).
 
 ```sh
-git clone --branch feature/telemost-integration https://github.com/ActiveProfi/activprofi-crm.git
+git clone --branch feature/drawio-integration https://github.com/ActiveProfi/activprofi-crm.git
 cd activprofi-crm
 git status -sb
 git log -1 --oneline
