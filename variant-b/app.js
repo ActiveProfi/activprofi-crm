@@ -258,7 +258,7 @@ async function act(a,id=''){
  if(a==='voice-campaign')return voiceForm();
  if(a==='voice-cancel'){Communications.cancelCampaign(state,u(),id);persist();return voiceForm()}
 
- if(['load-funnel-batch','promote-leads','restore-batch','archive-batch','outcome-form','lead-select-export','lead-select-return','lead-select-reset','lead-select-all','lead-category','group-existing','regroup-batch','choose-lead-batch','import-leads','batch','distribute-leads','add-user','edit-user','batches','batch-prev','batch-next'].includes(a))return leadAction(a,id);
+ if(['edit-batch','load-funnel-batch','promote-leads','restore-batch','archive-batch','outcome-form','lead-select-export','lead-select-return','lead-select-reset','lead-select-all','lead-category','group-existing','regroup-batch','choose-lead-batch','import-leads','batch','distribute-leads','add-user','edit-user','batches','batch-prev','batch-next'].includes(a))return leadAction(a,id);
  if(a==='close-modal'){saveModalDraft($('#modal-form'));return $('#modal').close()}if(a==='close-chat'){chat=null;return renderChat();hydrateBoardImages()}
  if(a==='clear-draft'){const form=$('#modal-form');const draftId=form?.dataset.draftId||'';if(form)form.dataset.draftDone='1';if(form?.draftRecord&&activeDraft())CRMDraft.forgetDraft(draftStore(),userId,draftId,JSON.stringify(form.draftRecord));if(draftId.startsWith('project:')){return projectForm(draftId==='project:new'?'':draftId.slice(8))}if(draftId.startsWith('client:'))return clientForm(draftId==='client:new'?'':draftId.slice(7));if(draftId.startsWith('task:'))return taskForm(draftId==='task:new'?'':draftId.slice(5));return}
  if(a==='return-project-form')return projectForm(projectReturnId()||'');

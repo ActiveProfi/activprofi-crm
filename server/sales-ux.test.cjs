@@ -233,6 +233,7 @@ test('frontend inbox search and client channel link helpers', () => {
   assert.ok(appSrc.includes('id="client-archive-filter"'));
   assert.ok(leadsSrc.includes('id="lead-archive-filter"'));
   assert.ok(leadsSrc.includes("action('Изменить базу','edit-batch',b.id)"));
+  assert.ok(appSrc.includes("'edit-batch'"));
 
   // Evaluate inboxClientMatches in VM
   const inboxMatchCode = inboxSrc.match(/function inboxClientMatches[\s\S]*?\nfunction inboxClientSummary/)?.[0].replace(/\nfunction inboxClientSummary$/, '');
