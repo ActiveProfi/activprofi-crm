@@ -25,9 +25,9 @@ async function loadMailStatus() {
 
 function mailBanner() {
   const radistParts = [];
-  if (radistStatus.configured && radistStatus.channels?.telegram) radistParts.push('Telegram (корп.)');
-  if (radistStatus.configured && radistStatus.channels?.max) radistParts.push('MAX (корп.)');
-  const radistNote = radistParts.length ? ' · Корпоративные мессенджеры: <strong>' + esc(radistParts.join(', ')) + '</strong>' : '';
+  if (radistStatus.configured && radistStatus.channels?.telegram) radistParts.push(chIcon('tg')+'Telegram (корп.)');
+  if (radistStatus.configured && radistStatus.channels?.max) radistParts.push(chIcon('max')+'MAX (корп.)');
+  const radistNote = radistParts.length ? ' · Корпоративные мессенджеры: <strong class="ch-list">' + radistParts.join(', ') + '</strong>' : '';
   if (!mailStatus.loaded) return '<div class="inbox-banner">Проверяем, подключена ли почта…' + radistNote + '</div>';
   if (!mailStatus.configured) return '<div class="inbox-banner"><strong>Почта не подключена — обратитесь к администратору.</strong> Черновик сохранится, клиент письмо не получит.' + radistNote + '</div>';
   return `<div class="inbox-banner">Почта подключена, письма уходят от ${esc(mailStatus.from)}. Перед отправкой видно, кому уходит сообщение.${radistNote}</div>`;
