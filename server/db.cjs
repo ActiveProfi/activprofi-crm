@@ -439,6 +439,31 @@ function applyMigrations(db) {
   verifyTelemost(db);
   db.run('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)',
     '012-telemost-sessions', new Date().toISOString());
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS chat_files (
+      id TEXT PRIMARY KEY,
+      scope TEXT NOT NULL,
+      ref_id TEXT NOT NULL,
+      message_id TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL,
+      mime TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      uploaded_by TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_files_scope_ref ON chat_files(scope, ref_id);
+  `);
+  const discCols = db.all('PRAGMA table_info(project_discussion)');
+  if (!discCols.some(col => col.name === 'attachment_json')) {
+    db.exec("ALTER TABLE project_discussion ADD COLUMN attachment_json TEXT NOT NULL DEFAULT ''");
+  }
+  const logCols = db.all('PRAGMA table_info(project_client_log)');
+  if (!logCols.some(col => col.name === 'attachment_json')) {
+    db.exec("ALTER TABLE project_client_log ADD COLUMN attachment_json TEXT NOT NULL DEFAULT ''");
+  }
+  db.run('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)',
+    '013-chat-files', new Date().toISOString());
 }
 
 function verifyTelemost(db) {

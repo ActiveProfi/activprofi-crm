@@ -105,7 +105,7 @@ function telegramDestination(chat) {
 
 function telegramComposer(chat) {
   if (!chat?.visible) return '';
-  return `<form class="tg-compose" data-chat="${esc(chat.chatId)}"><p class="tg-destination">${esc(telegramDestination(chat))}</p><div class="tg-compose-row"><textarea name="text" maxlength="3500" required placeholder="Напишите сообщение"></textarea><button class="btn primary" type="submit">Отправить</button></div></form>`;
+  return `<form class="tg-compose" data-chat="${esc(chat.chatId)}"><p class="tg-destination">${esc(telegramDestination(chat))}</p><div class="tg-compose-row"><textarea name="text" maxlength="3500" placeholder="Напишите сообщение или прикрепите файл"></textarea><button class="btn primary" type="submit">Отправить</button></div>${typeof ChatFiles !== 'undefined' ? ChatFiles.pickerHtml('tg-' + chat.chatId) : ''}</form>`;
 }
 
 function telegramCanAssign(data, projectId) {
@@ -307,9 +307,20 @@ document.addEventListener('submit', event => {
   }
   if (event.target.classList?.contains('tg-compose')) {
     event.preventDefault();
-    const chatId = event.target.dataset.chat;
-    const text = new FormData(event.target).get('text');
-    telegramApi('/api/telegram/messages', {method: 'POST', body: {chatId, text}}).then(() => { event.target.reset(); if (page === 'telegram') render(); else fillProjectTelegram(); }).catch(error => toast(error.message));
+    const form = event.target;
+    const chatId = form.dataset.chat;
+    const text = String(new FormData(form).get('text') || '').trim();
+    const file = typeof ChatFiles !== 'undefined' ? ChatFiles.getFile(form) : null;
+    if (!text && !file) { toast('Введите сообщение или прикрепите файл'); return; }
+    const btn = form.querySelector('[type="submit"]');
+    if (btn) btn.disabled = true;
+    (async () => {
+      const uploaded = file ? await ChatFiles.upload(file, 'telegram', chatId) : null;
+      await telegramApi('/api/telegram/messages', {method: 'POST', body: {chatId, text, ...(uploaded ? {fileId: uploaded.id} : {})}});
+      form.reset();
+      if (typeof ChatFiles !== 'undefined') ChatFiles.clear(form);
+      if (page === 'telegram') render(); else fillProjectTelegram();
+    })().catch(error => toast(error.message)).finally(() => { if (btn) btn.disabled = false; });
   }
   if (event.target.classList?.contains('tg-relink')) event.preventDefault();
 });

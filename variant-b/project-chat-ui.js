@@ -48,7 +48,7 @@ function projectDiscussionView() {
 
 function pcDiscussionFeed(data) {
   return data.messages.length
-    ? data.messages.map(item => `<article class="pc-msg ${item.mine ? 'mine' : ''}" data-pc-msg="${esc(String(item.id))}"><div class="pc-msg-head"><strong>${esc(item.author)}</strong>${item.roleLabel ? `<span class="pc-role">${esc(item.roleLabel)}</span>` : ''}<time>${esc(pcWhen(item.at))}</time>${item.canDelete ? `<button type="button" class="link pc-del" data-pc="delete" data-id="${esc(item.id)}" aria-label="Удалить сообщение">удалить</button>` : ''}</div><p>${pcText(item.text, data.people)}</p></article>`).join('')
+    ? data.messages.map(item => `<article class="pc-msg ${item.mine ? 'mine' : ''}" data-pc-msg="${esc(String(item.id))}"><div class="pc-msg-head"><strong>${esc(item.author)}</strong>${item.roleLabel ? `<span class="pc-role">${esc(item.roleLabel)}</span>` : ''}<time>${esc(pcWhen(item.at))}</time>${item.canDelete ? `<button type="button" class="link pc-del" data-pc="delete" data-id="${esc(item.id)}" aria-label="Удалить сообщение">удалить</button>` : ''}</div>${item.text ? `<p>${pcText(item.text, data.people)}</p>` : ''}${typeof ChatFiles !== 'undefined' ? ChatFiles.renderAttachment(item.attachment) : ''}</article>`).join('')
     : '<p class="muted pc-empty">Пока сообщений нет — напишите первым. Сообщение увидит только команда проекта.</p>';
 }
 
@@ -56,13 +56,14 @@ function pcDiscussionHtml(data) {
   const me = u().id;
   const chips = data.people.filter(person => person.id !== me && person.login).map(person => `<button type="button" class="pc-chip" data-pc="mention" data-login="${esc(person.login)}" title="${esc(person.roleLabel)}">@${esc(person.login)} <small>${esc(person.name)}</small></button>`).join('');
   return `<div class="pc-feed" id="pc-feed">${pcDiscussionFeed(data)}</div>
-    <form id="pc-discussion-form" class="pc-form"><label class="field">Сообщение для команды<textarea name="text" rows="3" maxlength="4000" required placeholder="Что обсудить с командой? Чтобы позвать коллегу, напишите @логин или нажмите на имя ниже"></textarea></label>
+    <form id="pc-discussion-form" class="pc-form"><label class="field">Сообщение для команды<textarea name="text" rows="3" maxlength="4000" placeholder="Что обсудить с командой? Чтобы позвать коллегу, напишите @логин или нажмите на имя ниже"></textarea></label>
     ${chips ? `<div class="pc-chips"><span class="muted">Позвать:</span>${chips}</div>` : ''}
+    ${typeof ChatFiles !== 'undefined' ? ChatFiles.pickerHtml('pc-disc') : ''}
     <div class="pc-actions"><span class="muted">Ctrl+Enter — отправить. Упомянутому придёт уведомление.</span><button class="btn primary" type="submit">Отправить команде</button></div></form>`;
 }
 
 function pcSignature(items) {
-  return items.map(item => item.id + ':' + (item.status || '') + ':' + String(item.text || '').length).join('|');
+  return items.map(item => item.id + ':' + (item.status || '') + ':' + String(item.text || '').length + ':' + (item.attachment?.id || '')).join('|');
 }
 
 function pcRenderDiscussion(data, keepForm) {
@@ -206,7 +207,7 @@ function pcFeedItem(item) {
   let text = String(item.text || '');
   if (out && item.channel === 'telegram' && text.startsWith(item.author + ':\n')) text = text.slice(item.author.length + 2);
   const flag = item.status === 'draft' ? '<span class="pc-state off">не отправлено: почта не подключена</span>' : item.status === 'error' ? `<span class="pc-state off">ошибка${item.error ? ': ' + esc(item.error) : ''}</span>` : '';
-  const file = item.fileId ? `<div><a href="/api/telegram/files/${encodeURIComponent(item.fileId)}">Скачать ${esc(item.fileName || 'файл')}</a></div>` : '';
+  const file = (item.fileId ? `<div><a href="/api/telegram/files/${encodeURIComponent(item.fileId)}">Скачать ${esc(item.fileName || 'файл')}</a></div>` : '') + (typeof ChatFiles !== 'undefined' ? ChatFiles.renderAttachment(item.attachment) : '');
   const meta = item.channel === 'email' ? (item.subject ? 'тема: ' + esc(item.subject) : '') : (item.group ? 'группа «' + esc(item.group) + '»' : '');
   return `<article data-pc-msg="${esc(String(item.id))}" class="pc-msg client-${out ? 'out' : 'in'}"><div class="pc-msg-head"><strong>${esc(item.author)}</strong><span class="pc-chan ${item.channel}">${channel}</span><span class="pc-role">${out ? 'мы → клиенту' : 'от клиента'}</span><time>${esc(pcWhen(item.at))}</time></div>${meta ? `<small>${meta}</small>` : ''}<p>${esc(text)}</p>${file}${flag}</article>`;
 }
@@ -227,7 +228,8 @@ function pcComposerHtml(data) {
   const mailRow = `<label class="pc-target ${mailOk ? '' : 'off'}"><input type="checkbox" name="mail" ${mailOk ? '' : 'disabled'}> На почту ${mailOk ? `<select name="to">${emails.map(email => `<option value="${esc(email)}">${esc(email)}</option>`).join('')}</select>` : ''}${mailOk ? '' : '<small>(' + esc(mailWhy) + ')</small>'}</label>`;
   return `<form id="pc-client-form" class="pc-form pc-client-form"><h3>Написать клиенту</h3><div class="pc-targets">${tgRow}${mailRow}</div>
     <label class="field pc-subject" hidden>Тема письма<input name="subject" maxlength="180" placeholder="Проект «${esc(data.project.title)}»"></label>
-    <label class="field">Сообщение<textarea name="text" rows="4" maxlength="3500" required placeholder="Текст для клиента"></textarea></label>
+    <label class="field">Сообщение<textarea name="text" rows="4" maxlength="3500" placeholder="Текст для клиента или прикрепите файл"></textarea></label>
+    ${typeof ChatFiles !== 'undefined' ? ChatFiles.pickerHtml('pc-client') : ''}
     <label class="member-choice pc-confirm"><input type="checkbox" name="confirm" required> Понимаю, что это сообщение увидит клиент</label>
     <div class="pc-actions"><span class="muted">Ctrl+Enter — отправить</span><button class="btn primary" type="submit">Отправить клиенту</button></div></form>`;
 }
@@ -331,16 +333,21 @@ document.addEventListener('submit', event => {
   const form = event.target;
   if (form.id === 'pc-discussion-form') {
     event.preventDefault();
-    const text = new FormData(form).get('text');
+    const text = String(new FormData(form).get('text') || '').trim();
+    const file = typeof ChatFiles !== 'undefined' ? ChatFiles.getFile(form) : null;
+    if (!text && !file) { toast('Введите сообщение или прикрепите файл'); return; }
     const button = form.querySelector('[type=submit]');
     button.disabled = true;
-    pcApi(pcBase() + '/discussion', {method: 'POST', body: {text}}).then(data => {
+    (async () => {
+      const uploaded = file ? await ChatFiles.upload(file, 'discussion', projectId) : null;
+      const data = await pcApi(pcBase() + '/discussion', {method: 'POST', body: {text, ...(uploaded ? {fileId: uploaded.id} : {})}});
       form.reset();
+      if (typeof ChatFiles !== 'undefined') ChatFiles.clear(form);
       pcState.sig.discussion = pcSignature(data.messages);
       pcRenderDiscussion(data, true);
       const feed = $('#pc-feed');
       if (feed) feed.scrollTop = feed.scrollHeight;
-    }).catch(error => toast(error.message)).finally(() => { button.disabled = false; });
+    })().catch(error => toast(error.message)).finally(() => { button.disabled = false; });
     return;
   }
   if (form.id === 'pc-client-form') {
@@ -348,6 +355,8 @@ document.addEventListener('submit', event => {
     const data = pcState.client;
     const fd = new FormData(form);
     const text = String(fd.get('text') || '').trim();
+    const file = typeof ChatFiles !== 'undefined' ? ChatFiles.getFile(form) : null;
+    if (!text && !file) return toast('Введите сообщение или прикрепите файл');
     const sendTelegram = fd.get('telegram') === 'on';
     const sendMail = fd.get('mail') === 'on';
     if (!sendTelegram && !sendMail) return toast('Выберите, куда отправить: в группу Telegram или на почту');
@@ -357,15 +366,18 @@ document.addEventListener('submit', event => {
     button.disabled = true;
     const done = [];
     const run = async () => {
+      const uploaded = file ? await ChatFiles.upload(file, 'project-client', projectId) : null;
+      const extra = uploaded ? {fileId: uploaded.id} : {};
       if (sendTelegram) {
-        await pcApi(pcBase() + '/client-chat/telegram', {method: 'POST', body: {chatId: group.chatId, confirmTo: 'группа «' + group.title + '»', text}});
+        await pcApi(pcBase() + '/client-chat/telegram', {method: 'POST', body: {chatId: group.chatId, confirmTo: 'группа «' + group.title + '»', text, ...extra}});
         done.push('в группу Telegram');
       }
       if (sendMail) {
         const to = String(fd.get('to') || '');
-        await pcApi(pcBase() + '/client-chat/mail', {method: 'POST', body: {to, confirmTo: to, subject: fd.get('subject'), text}});
+        await pcApi(pcBase() + '/client-chat/mail', {method: 'POST', body: {to, confirmTo: to, subject: fd.get('subject'), text, ...extra}});
         done.push('на почту ' + to);
       }
+      if (typeof ChatFiles !== 'undefined') ChatFiles.clear(form);
     };
     run().then(() => { form.reset(); toast('Отправлено клиенту: ' + done.join(' и ')); }).catch(error => toast((done.length ? 'Уже отправлено ' + done.join(' и ') + '. ' : '') + error.message)).finally(() => { button.disabled = false; pcLoadClient(false).catch(() => {}); });
   }

@@ -140,6 +140,15 @@ function unreadCount(db, userId, projectId) {
   return Number(db.get('SELECT COUNT(*) AS n FROM project_discussion WHERE project_id = ? AND id > ? AND user_id != ? AND deleted_at = \'\'', projectId, lastRead(db, userId, projectId), userId)?.n || 0);
 }
 
+function parseAttachment(raw) {
+  if (!raw) return null;
+  try {
+    const a = JSON.parse(raw);
+    if (a && a.id && a.name) return {id: a.id, name: a.name, mime: a.mime || 'application/octet-stream', size: Number(a.size) || 0, url: '/api/chat-files/' + a.id};
+  } catch {}
+  return null;
+}
+
 function publicDiscussion(db, state, actor, project, people) {
   const rows = db.all('SELECT * FROM project_discussion WHERE project_id = ? AND deleted_at = \'\' ORDER BY id DESC LIMIT 300', project.id).reverse();
   const byId = new Map((state.users || []).map(user => [user.id, user]));
@@ -153,6 +162,7 @@ function publicDiscussion(db, state, actor, project, people) {
       role: author?.role || '',
       roleLabel: M.roles[author?.role] || '',
       text: row.text,
+      attachment: parseAttachment(row.attachment_json),
       at: row.created_at,
       mine: row.user_id === actor.id,
       canDelete: row.user_id === actor.id || actor.role === 'admin',
@@ -174,17 +184,27 @@ function discussion(db, user, projectId) {
   };
 }
 
-function postDiscussion(db, user, projectId, body) {
+function postDiscussion(db, user, projectId, body, ctx = {}) {
   const text = String(body?.text ?? '').trim();
+  const fileId = String(body?.fileId || '').trim();
   let notified = [];
   const result = db.transaction(() => {
     const {state, actor, project} = readState(db, user, projectId);
     if (!discussionAccess(db, state, actor, project)) throw new HttpError(403, 'Писать в обсуждение проекта вам нельзя');
-    if (!text) throw new HttpError(400, 'Введите сообщение');
+    let attachmentJson = '';
+    let attachmentName = '';
+    if (fileId) {
+      const chatFiles = require('./chat-files.cjs');
+      const rec = chatFiles.getRecord(db, fileId);
+      if (!rec || rec.scope !== 'discussion' || rec.ref_id !== project.id) throw new HttpError(403, 'Файл не относится к этому обсуждению');
+      attachmentJson = JSON.stringify({id: rec.id, name: rec.name, mime: rec.mime, size: rec.size});
+      attachmentName = rec.name;
+    }
+    if (!text && !attachmentJson) throw new HttpError(400, 'Введите сообщение или прикрепите файл');
     if (text.length > DISCUSSION_MAX) throw new HttpError(400, 'Сообщение длиннее ' + DISCUSSION_MAX + ' символов');
     const people = participants(db, state, project);
     const mentioned = mentionsIn(text, people).filter(person => person.id !== actor.id);
-    const info = db.run('INSERT INTO project_discussion (project_id, user_id, text, mentions, created_at, deleted_at) VALUES (?, ?, ?, ?, ?, \'\')', project.id, actor.id, text, mentioned.map(person => person.id).join(','), now());
+    const info = db.run('INSERT INTO project_discussion (project_id, user_id, text, mentions, created_at, deleted_at, attachment_json) VALUES (?, ?, ?, ?, ?, \'\', ?)', project.id, actor.id, text, mentioned.map(person => person.id).join(','), now(), attachmentJson);
     const id = Number(info?.lastInsertRowid || db.get('SELECT MAX(id) AS id FROM project_discussion')?.id);
     db.run('INSERT INTO project_chat_reads (user_id, project_id, last_id) VALUES (?, ?, ?) ON CONFLICT(user_id, project_id) DO UPDATE SET last_id = excluded.last_id', actor.id, project.id, id);
     notified = mentioned.map(person => ({userId: person.id, kind: 'project-mention', title: (actor.name || 'Коллега') + ' упомянул(а) вас в проекте «' + project.title + '»', body: text.slice(0, 160), refKind: 'project', refId: project.id}));
@@ -195,13 +215,18 @@ function postDiscussion(db, user, projectId, body) {
   return {...discussion(db, user, projectId), id: result.id};
 }
 
-function deleteDiscussion(db, user, projectId, messageId) {
+function deleteDiscussion(db, user, projectId, messageId, ctx = {}) {
   const {state, actor, project} = readState(db, user, projectId);
   if (!discussionAccess(db, state, actor, project)) throw new HttpError(403, 'Обсуждение проекта вам недоступно');
   const row = db.get('SELECT * FROM project_discussion WHERE id = ? AND project_id = ? AND deleted_at = \'\'', Number(messageId), project.id);
   if (!row) throw new HttpError(404, 'Сообщение не найдено');
   if (row.user_id !== actor.id && actor.role !== 'admin') throw new HttpError(403, 'Удалить сообщение может автор или администратор');
   db.run('UPDATE project_discussion SET deleted_at = ?, deleted_by = ? WHERE id = ?', now(), actor.id, row.id);
+  const att = parseAttachment(row.attachment_json);
+  if (att) {
+    const chatFiles = require('./chat-files.cjs');
+    chatFiles.deleteFile(db, ctx.databasePath, att.id);
+  }
   return discussion(db, user, projectId);
 }
 
@@ -397,8 +422,17 @@ function clientChat(db, user, projectId, ctx = {}) {
   };
 }
 
-function logSend(db, project, userId, channel, target, subject, text, status, error) {
-  db.run('INSERT INTO project_client_log (project_id, user_id, channel, target, subject, text, status, error, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', project, userId, channel, target, subject || '', text, status, error || '', now());
+function logSend(db, project, userId, channel, target, subject, text, status, error, attachment = null) {
+  const attJson = attachment ? JSON.stringify({id: attachment.id, name: attachment.name, mime: attachment.mime, size: attachment.size}) : '';
+  db.run('INSERT INTO project_client_log (project_id, user_id, channel, target, subject, text, status, error, at, attachment_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', project, userId, channel, target, subject || '', text, status, error || '', now(), attJson);
+}
+
+function loadProjectClientFile(db, user, projectId, fileId, ctx = {}) {
+  if (!fileId) return null;
+  const chatFiles = require('./chat-files.cjs');
+  const file = chatFiles.download(db, ctx.databasePath, user, fileId, ctx);
+  if (file.scope !== 'project-client' || file.refId !== projectId) throw new HttpError(403, 'Файл не относится к этому проекту');
+  return file;
 }
 
 async function sendTelegram(db, user, projectId, body, ctx = {}) {
@@ -412,21 +446,25 @@ async function sendTelegram(db, user, projectId, body, ctx = {}) {
   if (!bot.status(actor).connected) throw new HttpError(400, 'Telegram-бот не подключён');
   const label = 'группа «' + group.title + '»';
   if (String(body?.confirmTo || '') !== label) throw new HttpError(400, 'Подтвердите получателя');
+  const uploaded = loadProjectClientFile(db, user, project.id, String(body?.fileId || '').trim(), ctx);
   const text = String(body?.text ?? '').trim();
-  if (!text) throw new HttpError(400, 'Введите сообщение');
+  if (!text && !uploaded) throw new HttpError(400, 'Введите сообщение или прикрепите файл');
+  const attMeta = uploaded ? {id: uploaded.id, name: uploaded.name, mime: uploaded.mime, size: uploaded.size, url: uploaded.url} : null;
   try {
-    await bot.send(actor, group.chatId, text);
+    await bot.send(actor, group.chatId, text, uploaded ? {file: uploaded} : {});
   } catch (error) {
-    logSend(db, project.id, actor.id, 'telegram', group.title, '', text.slice(0, 3500), 'error', String(error?.message || ''));
+    logSend(db, project.id, actor.id, 'telegram', group.title, '', text.slice(0, 3500), 'error', String(error?.message || ''), attMeta);
     throw error;
   }
-  logSend(db, project.id, actor.id, 'telegram', group.title, '', text.slice(0, 3500), 'sent', '');
+  logSend(db, project.id, actor.id, 'telegram', group.title, '', text.slice(0, 3500), 'sent', '', attMeta);
   return clientChat(db, user, projectId, ctx);
 }
 
 async function sendMail(db, user, projectId, body, mailer, ctx = {}) {
   const authorized = actor => actor.active !== false && !actor.accountDisabled &&
     !actor.mustChangePassword && (!ctx.sessionCurrent || ctx.sessionCurrent());
+  const uploaded = loadProjectClientFile(db, user, projectId, String(body?.fileId || '').trim(), ctx);
+  const attMeta = uploaded ? {id: uploaded.id, name: uploaded.name, mime: uploaded.mime, size: uploaded.size, url: uploaded.url} : null;
   const prepared = db.transaction(() => {
     const {state, actor, project} = readState(db, user, projectId);
     if (!authorized(actor)) throw new HttpError(401, 'Нужно войти');
@@ -436,8 +474,9 @@ async function sendMail(db, user, projectId, body, mailer, ctx = {}) {
     const to = clip(body?.to || targets.keys().next().value || '', 200).toLowerCase();
     if (!to || !targets.has(to)) throw new HttpError(400, 'Можно написать только на почту клиента проекта или адресата проекта');
     if (clip(body?.confirmTo, 200).toLowerCase() !== to) throw new HttpError(400, 'Подтвердите получателя');
-    const text = String(body?.text ?? '').trim();
-    if (!text) throw new HttpError(400, 'Введите текст письма');
+    let text = String(body?.text ?? '').trim();
+    if (!text && !uploaded) throw new HttpError(400, 'Введите текст письма или прикрепите файл');
+    if (!text && uploaded) text = 'Во вложении: ' + uploaded.name;
     if (text.length > MAIL_MAX) throw new HttpError(400, 'Письмо длиннее ' + MAIL_MAX + ' символов');
     const subject = clip(body?.subject, 180) || 'Проект «' + project.title + '»';
     return {projectId: project.id, ...targets.get(to), to, subject, text};
@@ -450,8 +489,8 @@ async function sendMail(db, user, projectId, body, mailer, ctx = {}) {
     const client = prepared.clientId && current?.clientId === prepared.clientId
       ? state.clients.find(item => item.id === prepared.clientId) : null;
     const channel = !current || (!client && prepared.clientId) ? 'email-personal' : prepared.channel;
-    logSend(db, prepared.projectId, actor.id, channel, prepared.to, prepared.subject, prepared.text, status, error);
-    if (client) outbound.remember(state, actor, client, {channel: 'почта', toLabel: prepared.to, text: prepared.text, subject: prepared.subject, status, error});
+    logSend(db, prepared.projectId, actor.id, channel, prepared.to, prepared.subject, prepared.text, status, error, attMeta);
+    if (client) outbound.remember(state, actor, client, {channel: 'почта', toLabel: prepared.to, text: prepared.text, subject: prepared.subject, status, error, attachment: attMeta});
     return {canRefresh: Boolean(current)};
   });
   if (!mailer?.settings?.configured) {
@@ -459,7 +498,8 @@ async function sendMail(db, user, projectId, body, mailer, ctx = {}) {
     throw new HttpError(400, outbound.MAIL_OFF);
   }
   try {
-    await mailer.send({to: prepared.to, subject: prepared.subject, text: prepared.text});
+    const attachments = uploaded ? [{name: uploaded.name, mime: uploaded.mime, bytes: uploaded.bytes}] : [];
+    await mailer.send({to: prepared.to, subject: prepared.subject, text: prepared.text, attachments});
   } catch (error) {
     finish('error', String(error?.message || 'Письмо не ушло'));
     throw new HttpError(502, String(error?.message || 'Письмо не ушло'));
