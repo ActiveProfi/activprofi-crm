@@ -15,6 +15,7 @@ const {createTelegram} = require('./telegram.cjs');
 const {mailSettings, createSmtp} = require('./mail.cjs');
 const outbound = require('./outbound.cjs');
 const {createSipuni} = require('./sipuni.cjs');
+const {createRadist} = require('./radist.cjs');
 const kp = require('./kp.cjs');
 const kpAgent = require('./kp-agent.cjs');
 const kpInputs = require('./kp-inputs.cjs');
@@ -34,6 +35,21 @@ const {imapSettings, createMailInbox} = require('./imap.cjs');
 const telegramByDb = new WeakMap();
 const sipuniByDb = new WeakMap();
 const inboxByDb = new WeakMap();
+const radistByDb = new WeakMap();
+
+function getRadist(db, cfg) {
+  let instance = radistByDb.get(db);
+  if (!instance) {
+    instance = createRadist({
+      db,
+      M,
+      ...(cfg?.radist || {}),
+      fetchImpl: cfg?.radistFetch,
+    });
+    radistByDb.set(db, instance);
+  }
+  return instance;
+}
 
 function presaleCtx(db, cfg) {
   return {databasePath: cfg.databasePath, 
@@ -317,6 +333,13 @@ async function route(req, res, db, cfg) {
     checkIdentifiers(fields);
     const result = sipuni.ingest(fields);
     return send(res, result.status || 200, {success: result.success === true});
+  }
+  const radistWebhook = pathname.match(/^\/api\/radist\/webhook\/([^/]+)$/);
+  if (radistWebhook && method === 'POST') {
+    const body = await readJson(req, 512 * 1024);
+    const secretFromUrl = decodeURIComponent(radistWebhook[1]);
+    const headerSecret = String(req.headers['x-radist-webhook-secret'] || '');
+    return send(res, 200, getRadist(db, cfg).handleWebhook(secretFromUrl, headerSecret, body));
   }
 
   if (pathname.startsWith('/api/') && method !== 'GET' && method !== 'HEAD') assertBrowser(req);
@@ -920,6 +943,21 @@ async function route(req, res, db, cfg) {
     const body = await readJson(req, 16 * 1024);
     return send(res, 200, await sipuniByDb.get(db).callClient(session.user, body));
   }
+  if (pathname === '/api/radist/status' && method === 'GET') {
+    requireUser(db, req);
+    const forceRefresh = url.searchParams.get('refresh') === '1';
+    return send(res, 200, await getRadist(db, cfg).getStatus({forceRefresh}));
+  }
+  if (pathname === '/api/radist/send' && method === 'POST') {
+    const session = requireUser(db, req);
+    const body = await readJson(req, 64 * 1024);
+    return send(res, 200, await getRadist(db, cfg).send(session.user, body));
+  }
+  if (pathname === '/api/radist/webhooks/register' && method === 'POST') {
+    const session = requireUser(db, req);
+    const body = await readJson(req, 16 * 1024);
+    return send(res, 200, await getRadist(db, cfg).registerWebhooks(session.user, body));
+  }
   if (pathname === '/api/sipuni/test' && method === 'POST') {
     const session = requireUser(db, req);
     return send(res, 200, await sipuniByDb.get(db).test(session.user));
@@ -1132,6 +1170,7 @@ function start(overrides = {}) {
   });
   sipuniByDb.set(db, sipuni);
   sipuni.start();
+  const radist = getRadist(db, cfg);
   if (cfg.telegramMockSeed === true || cfg.telegramMockSeed === '1') telegram.seedDemo();
   if (cfg.telegramPoll !== false) telegram.start();
   const inbox = createMailInbox({
@@ -1152,7 +1191,7 @@ function start(overrides = {}) {
       const port = server.address().port;
       const stopMaterials = telemostMaterials.start(db, cfg);
       resolve({
-        server, db, cfg: {...cfg, port}, port, telegram, sipuni, exposure, inbox,
+        server, db, cfg: {...cfg, port}, port, telegram, sipuni, radist, exposure, inbox,
         url: `http://${cfg.host}:${port}`,
         close() {
           telegram.stop();
