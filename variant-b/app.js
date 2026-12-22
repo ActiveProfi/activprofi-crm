@@ -145,9 +145,9 @@ function clientChannelsBlock(c){
  const canInbox=typeof CRMInbox!=='undefined'&&CRMInbox.canClient(state,u(),c);
  const radistTg=typeof radistStatus!=='undefined'&&radistStatus.configured&&radistStatus.channels?.telegram;
  const radistMax=typeof radistStatus!=='undefined'&&radistStatus.configured&&radistStatus.channels?.max;
- if(radistTg&&canInbox&&(l.tgUrl||l.tel))btns.push(action('Telegram (корп.)','inbox-radist','telegram:'+c.id));
+ if(radistTg&&canInbox&&(l.tgUrl||l.tel))btns.push(action(chIcon('tg')+'Telegram (корп.)','inbox-radist','telegram:'+c.id));
  else if(l.tgUrl)btns.push(`<a class="btn" href="${esc(l.tgUrl)}" target="_blank" rel="noopener noreferrer" title="${l.tgByPhone?'Откроет чат в Telegram по номеру телефона (если клиент не скрыл поиск по номеру)':'Открыть Telegram клиента'}">Telegram${l.tgByPhone?' (по номеру)':''}</a>`);
- if(radistMax&&canInbox&&(l.maxUrl||l.tel))btns.push(action('MAX (корп.)','inbox-radist','max:'+c.id));
+ if(radistMax&&canInbox&&(l.maxUrl||l.tel))btns.push(action(chIcon('max')+'MAX (корп.)','inbox-radist','max:'+c.id));
  else if(l.maxUrl)btns.push(`<a class="btn" href="${esc(l.maxUrl)}" target="_blank" rel="noopener noreferrer">MAX</a>`);
  if(!btns.length)return '';
  return `<div class="client-channels" aria-label="Каналы связи"><small>Связаться:</small><div class="actions">${btns.join('')}</div></div>`;
