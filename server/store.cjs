@@ -9,6 +9,7 @@ const SETTING_KEYS = {
   statusStagesVersion: 'status_stages_version',
   googleClientId: 'google_client_id',
   desk: 'crm_desk',
+  rolesTidyVersion: 'roles_tidy_version',
 };
 
 function setting(db, key) {
@@ -121,10 +122,12 @@ function load(db) {
   const manual = setting(db, 'manual_funnel_version');
   const cold = setting(db, 'cold_stage_version');
   const statusStages = setting(db, 'status_stages_version');
+  const rolesTidy = setting(db, 'roles_tidy_version');
   if (leadsVersion) state.leadsVersion = Number(leadsVersion);
   if (manual) state.manualFunnelVersion = Number(manual);
   if (cold) state.coldStageVersion = Number(cold);
   if (statusStages) state.statusStagesVersion = Number(statusStages);
+  if (rolesTidy) state.rolesTidyVersion = Number(rolesTidy);
   return state;
 }
 
@@ -233,6 +236,7 @@ function save(db, state, options = {}) {
   putSetting(db, 'google_client_id', state.googleClientId || '');
   putSetting(db, 'crm_desk', JSON.stringify(state.desk || {}));
   if (state.pmRightsVersion) putSetting(db, 'pm_rights_version', state.pmRightsVersion);
+  if (state.rolesTidyVersion) putSetting(db, 'roles_tidy_version', state.rolesTidyVersion);
   for (const userId of new Set([...(options.dropSessionsFor || []), ...revokeAll])) {
     if (!revokeAll.has(userId) && options.keepSession && userId === options.keepUserId) {
       db.run('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', userId, options.keepSession);

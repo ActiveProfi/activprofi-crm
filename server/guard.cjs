@@ -157,7 +157,7 @@ function present(state, user) {
 
 function workspacePayload(db, user) {
   const state = store.load(db);
-  if (upgradeInPlace(state)) store.save(db, state);
+  if (upgradeInPlace(state)) db.transaction(() => store.save(db, state));
   const actor = state.users.find(item => item.id === user.id) || user;
   const view = present(state, actor);
   view.revision = store.revision(db);
