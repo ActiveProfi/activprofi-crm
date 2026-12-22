@@ -150,7 +150,7 @@ function clientChannelsBlock(c){
 function archiveClient(id,flag){
  const c=state.clients.find(x=>x.id===id);
  if(!c||!M.has(state,u(),'clients.edit')||!M.canClient(state,u(),c))throw Error('Нет доступа к клиенту');
- if(flag){c.archived=true;c.archivedAt=new Date().toISOString()}else{delete c.archived;delete c.archivedAt}
+ if(flag){c.archived=true;c.archivedAt=new Date().toISOString()}else{c.archived=false;delete c.archivedAt}
  if(!persist())return;
  render();
  toast(flag?'Карточка перенесена в архив. Вернуть можно через фильтр «Архив».':'Карточка возвращена из архива.');
@@ -162,7 +162,7 @@ function deleteClient(id){
  const c=state.clients[idx];
  if(!window.confirm('Удалить карточку клиента «'+c.name+'» навсегда? Отменить это действие нельзя.'))return;
  state.clients.splice(idx,1);
- for(const conv of state.conversations||[]){if(conv.clientId===id)conv.clientId=''}
+ const hasMsg=new Set((state.externalMessages||[]).map(m=>m.conversationId));state.conversations=(state.conversations||[]).filter(conv=>{if(conv.clientId!==id)return true;if(!hasMsg.has(conv.id))return false;conv.clientId='';return true})
  if(selected===id)selected='';
  if(!persist())return;
  render();

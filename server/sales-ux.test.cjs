@@ -120,7 +120,7 @@ test('client archive/unarchive, admin-only delete, and lead batch editing', asyn
     assert.equal(res.json.state.clients.find(c => c.id === own.id).archived, true);
 
     next = structuredClone(res.json.state);
-    next.clients.find(c => c.id === own.id).archived = false;
+    delete next.clients.find(c => c.id === own.id).archived; delete next.clients.find(c => c.id === own.id).archivedAt;
     res = await request(app.port, 'PUT', '/api/workspace', {
       cookie: elena,
       body: {revision: res.json.revision, state: next},
@@ -141,6 +141,14 @@ test('client archive/unarchive, admin-only delete, and lead batch editing', asyn
     let wsAdmin = await request(app.port, 'GET', '/api/workspace', {cookie: admin});
     next = structuredClone(wsAdmin.json.state);
     next.conversations.push({
+      id: 'conv-empty-deleted',
+      clientId: own.id,
+      channelId: 'telegram',
+      demo: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      unreadBy: {},
+    }, {
       id: 'conv-for-deleted',
       clientId: own.id,
       channelId: 'telegram',
@@ -148,6 +156,15 @@ test('client archive/unarchive, admin-only delete, and lead batch editing', asyn
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       unreadBy: {},
+    });
+    next.externalMessages.push({
+      id: 'msg-for-deleted',
+      conversationId: 'conv-for-deleted',
+      direction: 'outbound',
+      authorId: 'admin',
+      text: 'Тест истории',
+      status: 'draft',
+      at: new Date().toISOString(),
     });
     res = await request(app.port, 'PUT', '/api/workspace', {
       cookie: admin,
@@ -163,6 +180,7 @@ test('client archive/unarchive, admin-only delete, and lead batch editing', asyn
     });
     assert.equal(res.status, 200, JSON.stringify(res.json));
     assert.ok(!res.json.state.clients.some(c => c.id === own.id));
+    assert.ok(!res.json.state.conversations.some(c => c.id === 'conv-empty-deleted'));
     assert.equal(res.json.state.conversations.find(c => c.id === 'conv-for-deleted').clientId, '');
 
     // 4. Admin can edit lead batch name, fileDate, group; empty name -> 400
