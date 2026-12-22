@@ -1,4 +1,20 @@
 let mailStatus = {loaded: false, configured: false, from: '', fromName: ''};
+let radistStatus = {loaded: false, configured: false, channels: {telegram: false, max: false}, connections: []};
+
+async function loadRadistStatus() {
+  const response = await fetch('/api/radist/status', {headers: {'X-Requested-With': 'ActivProfi'}});
+  const data = await response.json().catch(() => ({}));
+  if (response.ok) {
+    radistStatus = {
+      loaded: true,
+      configured: !!data.configured,
+      channels: {telegram: !!data.channels?.telegram, max: !!data.channels?.max},
+      connections: Array.isArray(data.connections) ? data.connections : [],
+      error: data.error || '',
+    };
+  }
+  return radistStatus;
+}
 
 async function loadMailStatus() {
   const response = await fetch('/api/mail', {headers: {'X-Requested-With': 'ActivProfi'}});
@@ -8,9 +24,13 @@ async function loadMailStatus() {
 }
 
 function mailBanner() {
-  if (!mailStatus.loaded) return '<div class="inbox-banner">Проверяем, подключена ли почта…</div>';
-  if (!mailStatus.configured) return '<div class="inbox-banner"><strong>Почта не подключена — обратитесь к администратору.</strong> Черновик сохранится, клиент письмо не получит.</div>';
-  return `<div class="inbox-banner">Почта подключена, письма уходят от ${esc(mailStatus.from)}. Перед отправкой видно, кому уходит сообщение.</div>`;
+  const radistParts = [];
+  if (radistStatus.configured && radistStatus.channels?.telegram) radistParts.push('Telegram (корп.)');
+  if (radistStatus.configured && radistStatus.channels?.max) radistParts.push('MAX (корп.)');
+  const radistNote = radistParts.length ? ' · Корпоративные мессенджеры: <strong>' + esc(radistParts.join(', ')) + '</strong>' : '';
+  if (!mailStatus.loaded) return '<div class="inbox-banner">Проверяем, подключена ли почта…' + radistNote + '</div>';
+  if (!mailStatus.configured) return '<div class="inbox-banner"><strong>Почта не подключена — обратитесь к администратору.</strong> Черновик сохранится, клиент письмо не получит.' + radistNote + '</div>';
+  return `<div class="inbox-banner">Почта подключена, письма уходят от ${esc(mailStatus.from)}. Перед отправкой видно, кому уходит сообщение.${radistNote}</div>`;
 }
 
 function clientMailAddress(client) {

@@ -64,6 +64,13 @@ function config() {
     telemostRecordingRetentionDays: recordingRetentionDays(process.env.TELEMOST_RECORDING_RETENTION_DAYS),
     telemostCohosts: process.env.TELEMOST_COHOSTS_JSON || '',
     // Приём писем клиентов по IMAP. Без IMAP_HOST приём выключен. Логин и пароль по умолчанию — как у SMTP.
+    radist: {
+      apiKey: (process.env.RADIST_API_KEY || '').trim(),
+      companyId: (process.env.RADIST_COMPANY_ID || '').trim(),
+      webhookSecret: (process.env.RADIST_WEBHOOK_SECRET || '').trim(),
+      apiBase: (process.env.RADIST_API_BASE || 'https://api.radist.online/v2').trim().replace(/\/$/, ''),
+      publicBaseUrl: (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/$/, ''),
+    },
     imapEnv: {
       IMAP_HOST: process.env.IMAP_HOST || '',
       IMAP_PORT: process.env.IMAP_PORT || '',

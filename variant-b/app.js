@@ -49,7 +49,7 @@ function endWorkspace(message=''){
 async function boot(){try{const me=await fetch('/api/auth/me');if(!me.ok){showLogin('');return}const meData=await me.json().catch(()=>({}));userId=meData.user?.id||'';
 draftGeneration=CRMDraft.begin(draftStore(),userId);
 CRMDraft.sweep(draftStore(),userId);
-if(meData.user?.mustChangePassword){showPasswordGate();return}const ws=await fetch('/api/workspace');const data=await ws.json();if(!ws.ok){showLogin(data.error||'Не удалось загрузить данные');return}telemostConfigured=!!data.telemostConfigured;adoptWorkspace(data);const saved=sessionStorage.getItem('crm-pipeline');pipeId=saved&&state.pipelines.some(p=>p.id===saved)?saved:(state.pipelines.find(p=>p.stages.some(t=>t.systemKey==='cold'))?.id||state.pipelines[0]?.id||'');const first=vp()[0];if(first&&!vp().some(p=>p.id===projectId))projectId=first.id;showApp();navRestoreOnBoot();render();if(typeof telegramTick==='function')telegramTick().catch(()=>{});if(typeof loadMailStatus==='function')loadMailStatus().then(()=>{if(state)render()}).catch(()=>{});if(typeof loadSipuni==='function')loadSipuni().then(changed=>{if(changed&&state)render()}).catch(()=>{});if(typeof loadNotes==='function')loadNotes().then(changed=>{if(changed&&state)render()}).catch(()=>{});if(typeof loadKp==='function')loadKp().then(()=>{if(state)render()}).catch(()=>{});if(typeof loadPitch==='function')loadPitch().catch(()=>{})}catch{
+if(meData.user?.mustChangePassword){showPasswordGate();return}const ws=await fetch('/api/workspace');const data=await ws.json();if(!ws.ok){showLogin(data.error||'Не удалось загрузить данные');return}telemostConfigured=!!data.telemostConfigured;adoptWorkspace(data);const saved=sessionStorage.getItem('crm-pipeline');pipeId=saved&&state.pipelines.some(p=>p.id===saved)?saved:(state.pipelines.find(p=>p.stages.some(t=>t.systemKey==='cold'))?.id||state.pipelines[0]?.id||'');const first=vp()[0];if(first&&!vp().some(p=>p.id===projectId))projectId=first.id;showApp();navRestoreOnBoot();render();if(typeof telegramTick==='function')telegramTick().catch(()=>{});if(typeof loadMailStatus==='function')loadMailStatus().then(()=>{if(state)render()}).catch(()=>{});if(typeof loadRadistStatus==='function')loadRadistStatus().then(()=>{if(state)render()}).catch(()=>{});if(typeof loadSipuni==='function')loadSipuni().then(changed=>{if(changed&&state)render()}).catch(()=>{});if(typeof loadNotes==='function')loadNotes().then(changed=>{if(changed&&state)render()}).catch(()=>{});if(typeof loadKp==='function')loadKp().then(()=>{if(state)render()}).catch(()=>{});if(typeof loadPitch==='function')loadPitch().catch(()=>{})}catch{
   const message='Нет связи с сервером. Проверьте, что CRM запущена.';
   const status=$('#boot-status');
   if(status.hidden||$('#login-screen').hidden){showLogin(message);return}
@@ -142,8 +142,13 @@ function clientChannelsBlock(c){
   if(typeof mailStatus!=='undefined'&&mailStatus.configured)btns.push(action('Написать на почту','mail-client',c.id));
   else btns.push(`<a class="btn" href="mailto:${esc(l.email)}">Написать на почту</a>`);
  }
- if(l.tgUrl)btns.push(`<a class="btn" href="${esc(l.tgUrl)}" target="_blank" rel="noopener noreferrer" title="${l.tgByPhone?'Откроет чат в Telegram по номеру телефона (если клиент не скрыл поиск по номеру)':'Открыть Telegram клиента'}">Telegram${l.tgByPhone?' (по номеру)':''}</a>`);
- if(l.maxUrl)btns.push(`<a class="btn" href="${esc(l.maxUrl)}" target="_blank" rel="noopener noreferrer">MAX</a>`);
+ const canInbox=typeof CRMInbox!=='undefined'&&CRMInbox.canClient(state,u(),c);
+ const radistTg=typeof radistStatus!=='undefined'&&radistStatus.configured&&radistStatus.channels?.telegram;
+ const radistMax=typeof radistStatus!=='undefined'&&radistStatus.configured&&radistStatus.channels?.max;
+ if(radistTg&&canInbox&&(l.tgUrl||l.tel))btns.push(action('Telegram (корп.)','inbox-radist','telegram:'+c.id));
+ else if(l.tgUrl)btns.push(`<a class="btn" href="${esc(l.tgUrl)}" target="_blank" rel="noopener noreferrer" title="${l.tgByPhone?'Откроет чат в Telegram по номеру телефона (если клиент не скрыл поиск по номеру)':'Открыть Telegram клиента'}">Telegram${l.tgByPhone?' (по номеру)':''}</a>`);
+ if(radistMax&&canInbox&&(l.maxUrl||l.tel))btns.push(action('MAX (корп.)','inbox-radist','max:'+c.id));
+ else if(l.maxUrl)btns.push(`<a class="btn" href="${esc(l.maxUrl)}" target="_blank" rel="noopener noreferrer">MAX</a>`);
  if(!btns.length)return '';
  return `<div class="client-channels" aria-label="Каналы связи"><small>Связаться:</small><div class="actions">${btns.join('')}</div></div>`;
 }
