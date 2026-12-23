@@ -333,6 +333,7 @@ async function renderMeetingMaterials(id, data, request) {
   const dialog = $('#modal');
   form.querySelector('button')?.focus({preventScroll:true});
   const field = form.elements.analysis;
+  mountDiagram(form, dialog, id, data, field, presaleApi);
   const button = form.querySelector('#meeting-ai');
   const preview = form.querySelector('.mt-report');
   const toggle = form.querySelector('#meeting-edit');

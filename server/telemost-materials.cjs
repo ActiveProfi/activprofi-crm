@@ -350,7 +350,7 @@ function meetingModel(cfg, checkAccess) {
   };
 }
 
-async function callVseGpt(cfg, messages) {
+async function callVseGpt(cfg, messages, maxTokens) {
   const signal = AbortSignal.timeout(120000);
   let response;
   try {
@@ -358,7 +358,7 @@ async function callVseGpt(cfg, messages) {
       method:'POST', redirect:'error', signal,
       headers:{'Content-Type':'application/json', Authorization:'Bearer ' + cfg.vseGptApiKey},
       body:JSON.stringify({
-        model:cfg.vseGptModel, stream:false, max_tokens:cfg.vseGptModel.endsWith('-thinking-high') ? 8192 : 4096,
+        model:cfg.vseGptModel, stream:false, max_tokens:maxTokens ?? (cfg.vseGptModel.endsWith('-thinking-high') ? 8192 : 4096),
         messages:messages.map(({role, text}) => ({role, content:text}))
       })
     });
@@ -490,4 +490,4 @@ async function materials(db, cfg, user, id, input = {}) {
   return {records, analysis:row.analysis, draft:canEdit ? row.analysis_draft : '', version:row.version, canEdit};
 }
 
-module.exports = {materials, sync, start, streamMedia};
+module.exports = {materials, sync, start, streamMedia, access, callVseGpt};

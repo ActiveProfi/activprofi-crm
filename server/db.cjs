@@ -439,6 +439,23 @@ function applyMigrations(db) {
   verifyTelemost(db);
   db.run('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)',
     '012-telemost-sessions', new Date().toISOString());
+  db.exec(`CREATE TABLE IF NOT EXISTS meeting_diagrams (
+    meeting TEXT NOT NULL, version INTEGER NOT NULL, client TEXT NOT NULL,
+    xml TEXT NOT NULL, source_hash TEXT NOT NULL, model TEXT NOT NULL,
+    origin TEXT NOT NULL, author TEXT NOT NULL, created TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft', changed_by TEXT, changed_at TEXT,
+    PRIMARY KEY(meeting, version)
+  )`);
+  db.run('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)',
+    '013-meeting-diagrams', new Date().toISOString());
+  db.exec(`CREATE TABLE IF NOT EXISTS diagram_status_log (
+    id INTEGER PRIMARY KEY, meeting TEXT NOT NULL, version INTEGER NOT NULL,
+    previous TEXT NOT NULL, status TEXT NOT NULL, actor TEXT NOT NULL, changed TEXT NOT NULL,
+    FOREIGN KEY(meeting,version) REFERENCES meeting_diagrams(meeting,version)
+  );
+  CREATE INDEX IF NOT EXISTS diagram_log_version ON diagram_status_log(meeting,version,id)`);
+  db.run('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)',
+    '014-diagram-status', new Date().toISOString());
 }
 
 function verifyTelemost(db) {

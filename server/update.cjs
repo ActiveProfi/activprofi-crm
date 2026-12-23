@@ -43,7 +43,11 @@ function checkIntegrity(raw) {
 
 function checkReady(db) {
   checkSource(db.raw);
+  if (!db.get("SELECT 1 FROM schema_migrations WHERE id='014-diagram-status'")) throw new Error('Выполните npm run update');
+  db.all('SELECT meeting,version,previous,status,actor,changed FROM diagram_status_log LIMIT 0');
   verifyTelemost(db);
+  if (!db.get("SELECT 1 FROM schema_migrations WHERE id='013-meeting-diagrams'")) throw new Error('Выполните npm run update');
+  db.all('SELECT meeting,version,client,xml,source_hash,model,origin,author,created,status,changed_by,changed_at FROM meeting_diagrams LIMIT 0');
   if (!db.get("SELECT 1 FROM schema_migrations WHERE id='012-telemost-sessions'"))
     throw new Error('Сначала выполните npm run update');
 }
@@ -82,7 +86,7 @@ async function update(backupOnly) {
       checkIntegrity(db.raw);
     });
     runtime.save({identity, host:cfg.host, port:cfg.port});
-    console.log('Готово: 012-telemost-sessions');
+    console.log('Готово: 014-diagram-status');
   } finally { db.close(); }
 }
 
