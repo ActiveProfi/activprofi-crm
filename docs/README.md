@@ -12,6 +12,7 @@
 | Найти модели, таблицы и проверки прав | [Данные и границы записи](GUIDE.md#данные-и-границы-записи) |
 | Продолжить аудит | [Карта P01–P08](FINAL-LOCAL-SECURITY-CLOSURE.md#карта-аудита-и-решений) и [проверка восстановления](CRM_WORK_PLAN.md#проверка-хранения-и-восстановления) |
 | Повторить приёмку | [Сценарии по ролям](FINAL-LOCAL-SECURITY-CLOSURE.md#сравнительная-приёмка-по-ролям) и [совместимость форм](GUIDE.md#регламент-функциональной-приёмки) |
+| Работы CRM-06 | [Перечень для акта и статус поставки](CRM-06-WORK.md) |
 | Схемы CRM-06 | [Двухрежимный просмотр, редактор, версии и итоговая проверка](CRM-06.md) |
 | Итоги CRM-05 | [Финальная приёмка на VPS](PRODUCTION-ecb78c0.md) · [Оставшиеся задачи](CRM_WORK_PLAN.md#после-crm-05) |
 | Проверить загрузку материалов и плееры | [Приёмка, исходные замеры и план оптимизации](TELEMOST-PERFORMANCE.md) |
@@ -30,10 +31,10 @@
 
 Перед настройкой стенда Codex сверяет согласованную ревизию и состав поставки. Клон содержит только опубликованные изменения. Для проверки механизма обновления нужны `server/update.cjs` и команда `update` в package.json.
 
-1. Для разработки CRM-06 на новом компьютере с Git и Node.js 24 выполните команды ниже. Если клон уже есть, сначала проверьте `git status -sb`. Сохраните локальные изменения, затем из корня клона выполните `git fetch origin`, `git switch feature/drawio-integration` и `git pull --ff-only`. При расхождении истории остановитесь и разберите изменения. Для отдельной копии принятой CRM-05 используйте в команде клонирования `--branch crm-05-complete` (режим detached HEAD).
+1. Для разработки CRM-06 на новом компьютере с Git и Node.js 24 выполните команды ниже. Если клон уже есть, сначала проверьте `git status -sb`. Сохраните локальные изменения, затем из корня клона выполните `git fetch origin`, `git switch codex/integration-crm06-sales-radist` и `git pull --ff-only`. При расхождении истории остановитесь и разберите изменения. Для отдельной копии принятой CRM-05 используйте в команде клонирования `--branch crm-05-complete` (режим detached HEAD).
 
 ```sh
-git clone --branch feature/drawio-integration https://github.com/ActiveProfi/activprofi-crm.git
+git clone --branch codex/integration-crm06-sales-radist https://github.com/ActiveProfi/activprofi-crm.git
 cd activprofi-crm
 git status -sb
 git log -1 --oneline

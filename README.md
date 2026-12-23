@@ -1,6 +1,6 @@
 # АктивПрофи CRM
 
-**CRM-06 объединена с продажами и Radist** в ветке `codex/integration-crm06-sales-radist`. [Схемы Draw.io и результаты проверки](docs/CRM-06.md). Ожидается ручная приёмка. На VPS не поставлялась. Тег CRM-05 — `crm-05-complete`.
+**CRM-06 объединена с продажами и Radist** в ветке `codex/integration-crm06-sales-radist`. [Схемы Draw.io и результаты проверки](docs/CRM-06.md). Владелец принял сценарий встречи и схем на production. Две правки 797ae2d проверены локально и ожидают поставки. [Перечень работ](docs/CRM-06-WORK.md). Тег CRM-05 — `crm-05-complete`.
 
 **CRM-05 завершена.** Владелец подтвердил финальную ручную приёмку на VPS. [Отчёт по версии ecb78c0](docs/PRODUCTION-ecb78c0.md) · [Оставшиеся задачи](docs/CRM_WORK_PLAN.md#после-crm-05)
 
