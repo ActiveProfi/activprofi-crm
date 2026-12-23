@@ -61,7 +61,8 @@ function snapshot(db, user) {
   const state = store.load(db);
   upgradeInPlace(state);
   const actor = state.users.find(item => item.id === user.id);
-  if (!actor || actor.active === false) throw new HttpError(401, 'Нужно войти');
+  // active управляет распределением лидов, accountDisabled — доступом к CRM.
+  if (!actor || actor.accountDisabled) throw new HttpError(401, 'Нужно войти');
   return {state, actor};
 }
 

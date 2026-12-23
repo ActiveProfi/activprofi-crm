@@ -144,6 +144,27 @@ async function boot(extra = {}) {
   return {app, dir};
 }
 
+test('CRM-06: presale separates lead distribution from account access', async () => {
+  const {app, dir} = await boot();
+  try {
+    const cookie = await login(app.port, 'elena', 'elena-pass-1');
+    const state = store.load(app.db);
+    const user = state.users.find(u => u.login === 'elena');
+    user.active = false;
+    store.save(app.db, state);
+    const read = () => request(app.port, 'GET', '/api/presale', {cookie});
+    assert.equal((await read()).status, 200);
+    assert.equal(store.load(app.db).users.find(u => u.id === user.id).active, false);
+    // Workspace saves deliberately preserve the access flag from the database.
+    app.db.run('UPDATE users SET data = ? WHERE id = ?', JSON.stringify({...user, accountDisabled: true}), user.id);
+    assert.equal((await read()).status, 401);
+    assert.throws(() => presale.overview(app.db, user), {status: 401});
+  } finally {
+    await app.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('presale role: own ЛК right only, no clients in the shared workspace', () => {
   assert.equal(M.roles.presale, 'Пресейл-менеджер');
   const state = {rolePermissions: {}};

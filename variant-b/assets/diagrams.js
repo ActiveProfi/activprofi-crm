@@ -41,7 +41,7 @@ function diagramTab(page,index,used){
 }
 
 function mountDiagram(form, dialog, id, data, field, api) {
-  const analysisVersion=data.version;
+  let analysisVersion=data.version;
   const root = document.createElement('section');
   root.className = 'diagram';
   form.querySelector('.mt-content').append(root);
@@ -275,4 +275,8 @@ function mountDiagram(form, dialog, id, data, field, api) {
   }
   root.innerHTML='<p></p>';
   run({}).catch(()=>{});
+  return () => {
+    analysisVersion=data.version;
+    if(state && !busy) draw();
+  };
 }

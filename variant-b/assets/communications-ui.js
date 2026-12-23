@@ -326,14 +326,22 @@ async function renderMeetingMaterials(id, data, request) {
     edit ? 'Сохранить анализ' : '', async fd => {
       const analysis = fd.get('analysis');
       if (!analysis.trim() && !confirm('Удалить анализ потребностей клиента и ИИ-черновик? Это действие нельзя отменить.')) return false;
-      await request({action:'save', analysis, version:data.version});
-      return 'saved';
+      const version = data.version;
+      await request({action:'save', analysis, version});
+      if (!form.isConnected || !dialog.open || data.version !== version) return false;
+      data.version = version + 1;
+      data.analysis = analysis.trim() ? analysis : '';
+      if (!data.analysis) data.draft = '';
+      if (field.value === analysis) showVersion(data.analysis);
+      else updateReport();
+      refreshDiagram();
+      return false;
     });
   const form = $('#modal-form');
   const dialog = $('#modal');
   form.querySelector('button')?.focus({preventScroll:true});
   const field = form.elements.analysis;
-  mountDiagram(form, dialog, id, data, field, presaleApi);
+  const refreshDiagram = mountDiagram(form, dialog, id, data, field, presaleApi);
   const button = form.querySelector('#meeting-ai');
   const preview = form.querySelector('.mt-report');
   const toggle = form.querySelector('#meeting-edit');
