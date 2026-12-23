@@ -31,6 +31,7 @@ const DEFAULT_CATALOGUE = [
 
 const FONT_CANDIDATES = [
   process.env.KP_FONT,
+  process.platform === 'win32' && require('node:path').join(process.env.SystemRoot || 'C:/Windows', 'Fonts', 'arial.ttf'),
   '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
   '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
   '/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf',

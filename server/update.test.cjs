@@ -129,3 +129,69 @@ test('partial CRM-05 keeps meeting data and rolls back incompatible schema', t =
   assert.deepEqual(db.get('SELECT analysis,analysis_draft FROM telemost_sessions'), {analysis:'saved',analysis_draft:''});
   } finally { db.close(); }
 });
+
+test('013 chat files: snapshot, restore, update twice and reject missing bytes', t => {
+  const {cwd, file, run} = setup(t);
+  const id = 'cf_' + 'a'.repeat(24);
+  const bytes = Buffer.from([1, 0, 255]);
+  const dir = path.join(cwd, 'chat-files');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, id), bytes);
+  const db = openDatabase(file);
+  try {
+    migrate(db);
+    populate(db);
+    db.exec(`DROP TABLE diagram_status_log; DROP TABLE meeting_diagrams;
+      DELETE FROM schema_migrations WHERE id IN ('014-meeting-diagrams','015-diagram-status');`);
+    db.run("INSERT INTO chat_files VALUES (?, 'team','p','','sample','text/plain',3,'u','now')", id);
+    assert.throws(() => checkReady(db));
+  } finally { db.close(); }
+  for (let i=0; i<2; i++) {
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    const current = openDatabase(file);
+    try {
+      checkReady(current);
+      assert.equal(current.get('SELECT count(*) AS n FROM schema_migrations').n, 15);
+      assert.equal(current.get('SELECT id FROM chat_files').id, id);
+    } finally { current.close(); }
+    if (i) continue;
+    const saved = fs.readdirSync(cwd).find(n => n.startsWith('crm-backup-'));
+    const restored = path.join(cwd, 'restored');
+    fs.cpSync(path.join(cwd, saved), restored, {recursive:true});
+    const snapshot = new DatabaseSync(path.join(restored,'crm.sqlite'), {readOnly:true});
+    try {
+      assert.equal(snapshot.prepare('SELECT count(*) AS n FROM schema_migrations').get().n, 13);
+      const row = snapshot.prepare('SELECT * FROM chat_files').get();
+      assert.deepEqual(fs.readFileSync(path.join(restored, 'chat-files', row.id)), bytes);
+      assert.deepEqual(snapshot.prepare('PRAGMA foreign_key_check').all(), []);
+    } finally { snapshot.close(); }
+  }
+  fs.unlinkSync(path.join(dir,id));
+  assert.notEqual(run('--backup-only').status, 0);
+  assert.equal(fs.readdirSync(cwd).filter(n => n.startsWith('crm-backup-') && fs.existsSync(path.join(cwd,n,'READY'))).length, 2);
+});
+
+test('early CRM-06 databases retain diagram XML and status history', t => {
+  const {file, run} = setup(t);
+  const db = openDatabase(file);
+  try {
+    migrate(db);
+    populate(db);
+    db.exec(`DROP TABLE chat_files;
+      DELETE FROM schema_migrations WHERE id='013-chat-files';
+      UPDATE schema_migrations SET id='013-meeting-diagrams' WHERE id='014-meeting-diagrams';
+      UPDATE schema_migrations SET id='014-diagram-status' WHERE id='015-diagram-status';
+      INSERT INTO meeting_diagrams (meeting,version,client,xml,source_hash,model,origin,author,created)
+        VALUES ('m',1,'c','<xml/>','h','model','manual','u','now');
+      INSERT INTO diagram_status_log VALUES (1,'m',1,'draft','draft','u','now');`);
+  } finally { db.close(); }
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  const current = openDatabase(file);
+  try {
+    checkReady(current);
+    assert.equal(current.get('SELECT xml FROM meeting_diagrams').xml, '<xml/>');
+    assert.equal(current.get('SELECT actor FROM diagram_status_log').actor, 'u');
+  } finally { current.close(); }
+});

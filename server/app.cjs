@@ -52,7 +52,7 @@ function getRadist(db, cfg) {
 }
 
 function presaleCtx(db, cfg) {
-  return {databasePath: cfg.databasePath, 
+  return {databasePath: cfg.databasePath,
     mailConfigured: currentMailer(cfg).settings.configured,
     inbox: inboxByDb.get(db),
     telemostToken: cfg.telemostToken || '',
@@ -1081,6 +1081,15 @@ async function route(req, res, db, cfg) {
       throw new HttpError(403, 'Запрос отклонён');
     return telemostMaterials.streamMedia(db, cfg, () => requireUser(db, req).user,
       decodeURIComponent(recording[1]), recording[2], recording[3], url.searchParams.get('download') === '1', req, res);
+  }
+  if (method === 'GET' && pathname.startsWith('/drawio/'))
+    return require('./diagrams.cjs').asset(pathname, res);
+  const diagram = pathname.match(/^\/api\/telemost\/([^/]+)\/diagram$/);
+  if (diagram && method === 'POST') {
+    const actor = () => requireUser(db, req).user;
+    actor();
+    const input = await readJson(req, 3 * 1024 * 1024);
+    return send(res, 200, await require('./diagrams.cjs').handle(db, cfg, actor, decodeURIComponent(diagram[1]), input || {}));
   }
   const materials = pathname.match(/^\/api\/telemost\/([^/]+)\/materials$/);
   if (materials && method === 'POST') {

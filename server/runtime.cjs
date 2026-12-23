@@ -71,7 +71,7 @@ async function check() {
   const res = await fetch(url + '/api/health', {redirect:'error', signal:AbortSignal.timeout(4000)});
   if (!res.ok || res.headers.get('x-crm-instance') !== state.instance || !(await res.json()).ok)
     throw new Error('На порту отвечает другой процесс CRM');
-  console.log(url, 'PID', state.pid, 'код', state.code.slice(0,16), 'конфигурация совпадает, 012-telemost-sessions, БД', fs.realpathSync(cfg.databasePath));
+  console.log(url, 'PID', state.pid, 'код', state.code.slice(0,16), 'конфигурация совпадает, 015-diagram-status, БД', fs.realpathSync(cfg.databasePath));
 }
 
 if (require.main === module) check().catch(e => { console.error(e.message); process.exitCode = 1; });

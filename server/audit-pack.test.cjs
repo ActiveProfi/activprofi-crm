@@ -88,6 +88,7 @@ test('staged Istok lead gets a manager, refusal stage exists, phones do not dupl
 });
 
 test('won deal carries deadline, amount, mail and team; unknown calls stay with the duty person', async () => {
+  const due = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-audit3-'));
   const app = await start({host: '127.0.0.1', port: 0, databasePath: path.join(dir, 'crm.sqlite'), seedDemo: true, seedPassword: 'demo-pass-1', adminLogin: 'admin', adminPassword: 'admin-pass-1', adminName: 'Ксения', sessionDays: 2, cookieSecure: false, telegramPoll: false, sipuniSync: false, sipuniUser: '012345', sipuniSecret: 'test-secret', sipuniWebhookToken: 'hook-test-key', sipuniMock: true});
   try {
@@ -104,11 +105,11 @@ test('won deal carries deadline, amount, mail and team; unknown calls stay with 
     const won = set.json.state.pipelines.find(item => item.id === 'inbound').stages.find(stage => stage.kind === 'won');
     const moved = await request(app.port, 'PATCH', '/api/clients/' + client.id, {cookie: elena, body: {
       stageId: won.id, inLeadBase: false, next: '', when: '', email: 'client@example.test', amount: 88000,
-      handover: {sold: 'Сайт и заявки', kp: 'Старт', amount: 88000, due: '2026-12-20', contacts: 'client@example.test team@example.test', kpLink: '', files: []},
+      handover: {sold: 'Сайт и заявки', kp: 'Старт', amount: 88000, due: due, contacts: 'client@example.test team@example.test', kpLink: '', files: []},
     }});
     assert.equal(moved.status, 200, JSON.stringify(moved.json));
     const project = moved.json.state.projects.find(item => item.sourceClientId === client.id);
-    assert.equal(project.due, '2026-12-20');
+    assert.equal(project.due, due);
     const stored = await request(app.port, 'GET', '/api/projects/' + project.id, {cookie: admin});
     assert.equal(stored.json.project.budget, 88000);
     assert.equal(project.leaderId, 'lead');

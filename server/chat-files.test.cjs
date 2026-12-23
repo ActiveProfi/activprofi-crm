@@ -171,7 +171,7 @@ test('chat file attachments: upload, download auth, discussion, telegram sendDoc
         text: 'Привет'
       }
     });
-    
+
     await req(port, 'POST', '/api/telegram/link', {scope: 'team', chatId: '-100555'}, adminCookie);
     const upTg = await req(port, 'POST', '/api/chat-files', {
       scope: 'telegram',

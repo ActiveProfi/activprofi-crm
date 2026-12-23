@@ -59,6 +59,7 @@ function config() {
     telemostToken: (process.env.TELEMOST_OAUTH_TOKEN || '').trim(),
     telemostAiProvider: (process.env.TELEMOST_AI_PROVIDER ?? 'yandex').trim().toLowerCase(),
     vseGptApiKey: (process.env.VSEGPT_API_KEY || '').trim(),
+    diagramModel: (process.env.CRM06_MODEL || 'openai/gpt-6.2-sol-high').trim(),
     vseGptModel: (process.env.VSEGPT_MODEL ?? 'openai/gpt-6-luna-thinking-high').trim(),
     vseGptBaseUrl: (process.env.VSEGPT_BASE_URL ?? 'https://api.vsegpt.ru/v1').trim().replace(/\/$/, ''),
     telemostRecordingRetentionDays: recordingRetentionDays(process.env.TELEMOST_RECORDING_RETENTION_DAYS),

@@ -43,9 +43,36 @@ function checkIntegrity(raw) {
 
 function checkReady(db) {
   checkSource(db.raw);
+  if (!db.get("SELECT 1 FROM schema_migrations WHERE id='013-chat-files'")) throw new Error('Выполните npm run update');
+  db.all('SELECT id,scope,ref_id,message_id,name,mime,size,uploaded_by,created_at FROM chat_files LIMIT 0');
+  db.all('SELECT attachment_json FROM project_discussion LIMIT 0');
+  db.all('SELECT attachment_json FROM project_client_log LIMIT 0');
+  if (!db.get("SELECT 1 FROM schema_migrations WHERE id='015-diagram-status'")) throw new Error('Выполните npm run update');
+  db.all('SELECT meeting,version,previous,status,actor,changed FROM diagram_status_log LIMIT 0');
   verifyTelemost(db);
+  if (!db.get("SELECT 1 FROM schema_migrations WHERE id='014-meeting-diagrams'")) throw new Error('Выполните npm run update');
+  db.all('SELECT meeting,version,client,xml,source_hash,model,origin,author,created,status,changed_by,changed_at FROM meeting_diagrams LIMIT 0');
   if (!db.get("SELECT 1 FROM schema_migrations WHERE id='012-telemost-sessions'"))
     throw new Error('Сначала выполните npm run update');
+}
+
+// Copy exactly the objects referenced by the SQLite snapshot, even during online backup.
+function backupAttachments(raw, root, dir) {
+  const dest = path.join(dir, 'chat-files');
+  fs.mkdirSync(dest, {mode:0o700});
+  if (!raw.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_files'").get()) return;
+  const source = path.join(root, 'chat-files');
+  for (const {id, size} of raw.prepare('SELECT id,size FROM chat_files').iterate()) {
+    if (!/^cf_[a-f0-9]{24}$/.test(id)) throw new Error('Некорректный ID вложения');
+    const file = path.join(source, id);
+    const target = path.join(dest, id);
+    if (!fs.lstatSync(source).isDirectory() || !fs.lstatSync(file).isFile())
+      throw new Error('Неверный путь вложения');
+    const bytes = fs.readFileSync(file);
+    if (bytes.length !== size) throw new Error('Неверный размер вложения');
+    fs.writeFileSync(target, bytes, {flag:'wx', mode:0o600});
+    if (!fs.readFileSync(target).equals(bytes)) throw new Error('Ошибка копирования вложения');
+  }
 }
 
 async function update(backupOnly) {
@@ -61,12 +88,13 @@ async function update(backupOnly) {
     if (typeof backup !== 'function') throw new Error('Для резервирования используйте Node.js 24');
     const dir = fs.mkdtempSync(path.join(path.dirname(file), 'crm-backup-'));
     const snapshot = path.join(dir, 'crm.sqlite');
-    fs.copyFileSync('.env', path.join(dir, '.env'));
+    fs.writeFileSync(path.join(dir, '.env'), fs.readFileSync('.env'), {mode:0o600});
     await backup(source, snapshot);
     const copy = new DatabaseSync(snapshot, {readOnly:true});
     try {
       checkIntegrity(copy);
       checkSource(copy);
+      backupAttachments(copy, path.dirname(file), dir);
     } finally { copy.close(); }
     fs.writeFileSync(path.join(dir, 'READY'), new Date().toISOString());
     console.log('Проверенная копия:', dir);
@@ -82,7 +110,7 @@ async function update(backupOnly) {
       checkIntegrity(db.raw);
     });
     runtime.save({identity, host:cfg.host, port:cfg.port});
-    console.log('Готово: 012-telemost-sessions');
+    console.log('Готово: 015-diagram-status');
   } finally { db.close(); }
 }
 

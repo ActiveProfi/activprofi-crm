@@ -1,0 +1,63 @@
+<!doctype html><meta charset="utf-8">
+<style>
+html,body{margin:0;height:100%;overflow:hidden}
+#graph{position:absolute;inset:0;width:100%!important;height:100%!important;overflow:hidden!important;touch-action:none;cursor:grab}
+</style>
+<div id="graph" style="width:100%;height:100%"></div>
+<script src="js/viewer-static.min.js"></script>
+<script>
+const host=document.getElementById('graph');
+let viewer,graph,fitScale;
+function fit(){
+  if(!graph||!host.clientWidth||!host.clientHeight)return;
+  graph.fit(10);
+  viewer.centerGraph(true,true);
+  fitScale=graph.view.scale;
+}
+function zoom(inward){
+  if(!fitScale)return;
+  if(!inward&&graph.view.scale/graph.zoomFactor<=fitScale)return fit();
+  if(inward&&graph.view.scale>=8)return;
+  graph.zoom(inward?graph.zoomFactor:1/graph.zoomFactor,true);
+}
+function load(xml,interactive){
+  fitScale=null;
+  const node=mxUtils.parseXml(xml).documentElement;
+  if(viewer)viewer.updateGraphXml(node);
+  else{
+    // Disable the embed's width-only fitting. Fit both axes after layout instead.
+    viewer=new GraphViewer(host,node,{lightbox:false,links:'none',resize:false,'auto-fit':false,'auto-crop':false,'allow-zoom-out':false});
+    graph=viewer.graph;
+    graph.minFitScale=null;
+    graph.maxFitScale=2;
+    graph.setPanning(interactive);
+    if(interactive){
+      const pan=graph.panningHandler;
+      pan.useLeftButtonForPanning=true;
+      pan.ignoreCell=true;
+      pan.pinchEnabled=true;
+      // Restore native dragging on both cells and empty space.
+      delete pan.isForcePanningEvent;
+      host.addEventListener('wheel',e=>{
+        e.preventDefault();
+        if(e.deltaY)zoom(e.deltaY<0);
+      },{passive:false});
+      host.addEventListener('dblclick',fit);
+    }
+    new ResizeObserver(fit).observe(host);
+  }
+  fit();
+}
+onmessage=e=>{
+  if(e.source!==parent)return;
+  const {xml,command,interactive}=e.data||{};
+  if(typeof xml==='string'){
+    try{load(xml,interactive===true);}
+    catch{parent.postMessage('viewer-error','*');}
+  }else if(graph){
+    if(command==='fit')fit();
+    if(command==='in'||command==='out')zoom(command==='in');
+  }
+};
+parent.postMessage('viewer-ready','*');
+</script>

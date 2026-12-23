@@ -36,6 +36,7 @@ async function login(port, loginName, password) {
 }
 
 test('won deal carries a brief, the manager can discuss but not move the dev board', async () => {
+  const due = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-handover-'));
   const app = await start({
     host: '127.0.0.1', port: 0, databasePath: path.join(dir, 'crm.sqlite'),
@@ -60,7 +61,7 @@ test('won deal carries a brief, the manager can discuss but not move the dev boa
       cookie: elena,
       body: {
         stageId: 'stage-4', inLeadBase: false, stage: 'В проекте',
-        handover: {sold: 'Автоматизация контента', kp: 'Старт за 55 000', amount: 55000, due: '2026-12-15', contacts: '+7 999 000-00-04\nmikhail@example.test', kpLink: 'https://kp.example/mikhail', files: ['Бриф.txt']},
+        handover: {sold: 'Автоматизация контента', kp: 'Старт за 55 000', amount: 55000, due: due, contacts: '+7 999 000-00-04\nmikhail@example.test', kpLink: 'https://kp.example/mikhail', files: ['Бриф.txt']},
       },
     });
     assert.equal(won.status, 200, JSON.stringify(won.json));

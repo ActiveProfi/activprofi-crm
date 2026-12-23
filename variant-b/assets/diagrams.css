@@ -1,0 +1,52 @@
+.diagram{border-top:1px solid #dce5eb;margin:20px 0;padding-top:16px;min-width:0}
+.diagram header,.diagram nav,.diagram footer,.diagram-edit header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}
+.diagram strong,.diagram-edit span{margin-right:auto}
+.diagram p{font-size:13px;color:#516477;white-space:pre-line}
+.diagram p[role=alert]{color:#a73528}
+.diagram select{width:auto;max-width:100%;padding:6px;border:1px solid #c8d6df;border-radius:7px}
+.diagram button.btn{min-height:32px;font-size:13px}
+.diagram button[aria-pressed=true]{background:#126455;color:white}
+dialog.diagram-edit[open]{box-sizing:border-box;display:flex;flex-direction:column;position:fixed;inset:0;width:99vw;height:99dvh;max-height:none;max-width:none;padding:0 12px 10px;background:white;border:0;margin:auto}
+.diagram-edit iframe{width:100%;flex:1;border:0}
+.diagram p:empty{display:none}
+.diagram details{font-size:13px;margin:6px 0;color:#465f72}
+.diagram summary{cursor:pointer;padding:4px 0}
+.diagram textarea{width:100%;margin-top:8px}
+#modal:has(.mt-content){width:88vw;max-width:none;max-height:94dvh;box-sizing:border-box}
+.diagram-thumbnail{display:block;width:100%;height:clamp(220px,40dvh,380px);padding:0;border:1px solid #dce5eb;border-radius:9px;overflow:hidden;background:white;cursor:zoom-in}
+.diagram-thumbnail iframe{width:100%;height:100%;border:0;pointer-events:none}
+dialog.diagram-reader[open]{display:flex;flex-direction:column;position:fixed;inset:0;box-sizing:border-box;width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;border-radius:0;background:white;overflow:hidden}
+.diagram-reader iframe{width:100%;min-height:0;flex:1;border:0}
+.diagram-reader .reader-bar,.diagram-reader nav,.diagram-reader .reader-bar div{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.diagram-reader .reader-bar{padding:8px;justify-content:space-between;border-bottom:1px solid #dce5eb}
+.diagram-reader nav{min-width:0;flex:1;flex-wrap:nowrap;overflow-x:auto}
+.diagram-reader nav button{flex:none;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.diagram-reader .btn{font-size:13px;padding:6px 10px;overflow-wrap:anywhere;max-width:100%}
+.diagram-reader button[aria-pressed=true]{background:#126455;color:white}
+/* The meeting header stays outside the scrolling materials. */
+#modal:has(.mt-content){
+  height:94dvh;padding:clamp(8px,1.3dvh,16px) clamp(10px,1.4vw,24px);overflow:hidden;
+}
+#modal:has(.mt-content) #modal-form{
+  height:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;
+  grid-template-rows:auto auto minmax(0,1fr);column-gap:8px;
+}
+#modal:has(.mt-content) #modal-form>h2{grid-area:1/1;align-self:center;margin:0;font-size:18px}
+#modal:has(.mt-content) #modal-form>.dialog-actions{
+  grid-area:1/2;align-items:center;margin:0;padding:0;border:0;gap:6px;
+}
+#modal:has(.mt-content) #modal-form>.form-error{grid-area:2/1/3/-1;margin:0}
+#modal:has(.mt-content) .mt-content{
+  grid-area:3/1/4/-1;min-height:0;margin-top:8px;overflow:auto;overscroll-behavior:contain;
+  scrollbar-gutter:stable;
+}
+#modal .diagram header,#modal .diagram footer{margin:6px 0;padding:4px 0;border:0;height:auto;flex-flow:row wrap}
+#modal .diagram footer{justify-content:center}
+#modal:has(.mt-content) .btn{min-height:30px;padding:5px 10px}
+@media(max-width:900px){
+ #modal:has(.mt-content){width:97vw}
+ #modal:has(.mt-content) #modal-form>h2{font-size:14px}
+ .diagram header strong{flex-basis:100%}
+ .diagram-reader .reader-bar{flex-direction:column-reverse;align-items:stretch}
+ .diagram-reader nav{flex-wrap:nowrap;overflow-x:auto;max-width:100%;flex:auto}
+ }
