@@ -47,6 +47,10 @@ function checkReady(db) {
   db.all('SELECT id,scope,ref_id,message_id,name,mime,size,uploaded_by,created_at FROM chat_files LIMIT 0');
   db.all('SELECT attachment_json FROM project_discussion LIMIT 0');
   db.all('SELECT attachment_json FROM project_client_log LIMIT 0');
+  db.get('SELECT m.id,m.materials,m.version,t.answer,t.hidden_at,t.informed_at FROM team_meetings m JOIN team_meeting_members t ON m.id=t.meeting LIMIT 0');
+  if (!db.get("SELECT 1 FROM schema_migrations WHERE id='017-invite-visibility'")) throw new Error('Выполните npm run update');
+  if (!db.get("SELECT 1 FROM schema_migrations WHERE id='018-team-recording-notice'")) throw new Error('Выполните npm run update');
+  if (!db.get("SELECT 1 FROM schema_migrations WHERE id='016-team-meetings'")) throw new Error('Выполните npm run update');
   if (!db.get("SELECT 1 FROM schema_migrations WHERE id='015-diagram-status'")) throw new Error('Выполните npm run update');
   db.all('SELECT meeting,version,previous,status,actor,changed FROM diagram_status_log LIMIT 0');
   verifyTelemost(db);
@@ -110,7 +114,7 @@ async function update(backupOnly) {
       checkIntegrity(db.raw);
     });
     runtime.save({identity, host:cfg.host, port:cfg.port});
-    console.log('Готово: 015-diagram-status');
+    console.log('Готово: 018-team-recording-notice');
   } finally { db.close(); }
 }
 

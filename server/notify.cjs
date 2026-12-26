@@ -150,7 +150,7 @@ function visibility(db, userId, rows) {
       case 'task': return tasks.some(task => task.id === id);
       case 'project': {
         const project = M.project(state, id);
-        return project && (row.kind === 'project-mention'
+        return project && (['project-mention','team-meeting'].includes(row.kind)
           ? require('./project-chat.cjs').discussionAccess(db, state, user, project)
           : M.canProject(state, user, id));
       }
@@ -171,17 +171,32 @@ function visibility(db, userId, rows) {
 }
 
 function list(db, userId) {
-  const rows = db.all('SELECT id, kind, title, body, ref_kind, ref_id, created_at, read_at FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 50', userId);
+  const rows = db.all(`SELECT id, kind, title, body, ref_kind, ref_id, created_at, read_at FROM notifications
+    WHERE user_id=? AND (kind!='team-meeting' OR EXISTS (
+      SELECT 1 FROM team_meetings m WHERE m.id=notifications.ref_id AND m.status='open'
+    )) ORDER BY created_at DESC LIMIT 50`,userId);
   if (!rows.length) return {unread: 0, items: []};
+  const invites=new Map();
+  if (rows.some(r=>r.kind==='team-meeting')) {
+    for(const entry of require('./project-chat.cjs').meetingInvites(db,userId)) invites.set(entry.messageId,entry);
+  }
   const visible = visibility(db, userId, rows);
+  const active=rows.filter(r=>r.kind!=='team-meeting'||invites.has(r.ref_id));
   return {
-    unread: rows.filter(row => !row.read_at).length,
-    items: rows.map(row => ({
-      id: row.id, createdAt: row.created_at, readAt: row.read_at || '',
+    unread: active.filter(row => !row.read_at).length,
+    items: active.map(row => {
+      const invite=invites.get(row.ref_id);
+      if(row.kind==='team-meeting') return {
+        id:row.id,createdAt:row.created_at,readAt:row.read_at || '',kind:row.kind,
+        refKind:row.ref_kind,refId:row.ref_id,projectId:invite.projectId,
+        title:invite.chatLabel+' · '+invite.preview,
+        body:invite.author+' · '+invite.title+' · '+invite.action
+      };
+      return {id: row.id, createdAt: row.created_at, readAt: row.read_at || '',
       ...(visible?.(row)
         ? {kind: row.kind, title: row.title, body: row.body, refKind: row.ref_kind, refId: row.ref_id}
         : {kind: '', title: 'Объект больше недоступен', body: '', refKind: '', refId: ''}),
-    })),
+    };}),
   };
 }
 

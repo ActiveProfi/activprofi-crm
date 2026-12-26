@@ -78,3 +78,88 @@ test('feed items show channel and direction, and never render html from messages
   assert.match(html, /мы → клиенту/);
   assert.match(html, /не отправлено: почта не подключена/);
 });
+test('team: connect in one click and reserve the tab before async requests', async () => {
+  for (const [request, expected] of [
+    [{action:'start',id:'m'},'start,join'],
+    [{action:'join',id:'m',notice:'recording-v1'},'join'],
+    [{action:'join',id:'m'},'join']
+  ]) {
+    const ui=load(), events=[];
+    const tab={document:{body:{}},location:{replace:url=>events.push(url)}};
+    ui.window={open(){events.push('tab');return tab;}};
+    ui.teamRequest=async (base,body)=>{
+      events.push(body.action);
+      if(body.action==='join') assert.equal(body.notice,request.notice);
+      if(body.action!=='create') assert.equal(body.id,'m');
+      return {id:'m',url:'target'};
+    };
+    ui.teamRefresh=ui.pcLkRefresh=async()=>{};
+    await ui.teamConnect('/api/projects/p1',{},request);
+    assert.equal(events.join(','),'tab,'+expected+',target');
+    assert.equal(tab.opener,null);
+  }
+});
+test('team: rejected start closes tab without join, blocked popup uses same tab',async()=>{
+  const ui=load(), events=[];
+  ui.teamRefresh=ui.pcLkRefresh=async()=>{};
+  ui.window={open:()=>({document:{body:{}},close:()=>events.push('closed')})};
+  ui.teamRequest=async (_,body)=>{events.push(body.action);throw Error('consent')};
+  await assert.rejects(ui.teamConnect('/api/projects/p1',{},{action:'start',id:'m'}),/consent/);
+  assert.deepEqual(events,['start','closed']);
+  ui.window={open:()=>null,location:{assign:url=>events.push(url)}};
+  ui.teamRequest=async()=>({url:'target'});
+  await ui.teamConnect('/api/projects/p1',{},{action:'join',id:'m'});
+  assert.equal(events.at(-1),'target');
+});
+
+test('team: inline recording notice precedes join on every card',()=>{
+  const ui=load();
+  ui.name=id=>id;
+  for(const compact of [true,false]) for(const mode of ['yes','no']){
+    const html=ui.teamCards({rows:[{actor:'other',members:[],id:'m',topic:'Test',mode,status:'open',created:new Date().toISOString()}]},compact);
+    assert.match(html,/data-call="join"/);
+    assert.doesNotMatch(html,/Согласен|Отозвать|Ответить/);
+    if(mode==='yes') assert.match(html,/recording-v1.*записывается.*расшифровку и конспект[\s\S]*data-call="join"/);
+    else assert.doesNotMatch(html,/recording-v1/);
+  }
+});
+
+test('team: creation sends invitations without opening Telemost in either mode',async()=>{
+  for(const mode of ['no','yes']){
+    const ui=load(), requests=[], form={isConnected:true};
+    let submit,closed=false,refreshed=false;
+    ui.crypto=require('node:crypto');
+    ui.name=id=>id;
+    ui.$=selector=>selector==='#modal-form'?form:{close(){closed=true}};
+    ui.modal=(_,html,label,handler)=>{
+      assert.equal(label,'Создать встречу');
+      assert.match(html,/recording-v1/);
+      submit=handler;
+    };
+    ui.teamRequest=async (_,body)=>{requests.push(body);return {id:'m'}};
+    ui.teamRefresh=async()=>{refreshed=true};
+    ui.pcLkRefresh=async()=>{};
+    ui.teamCreate(ui.pcBase(),{people:[{id:'lead',name:'Мария'}]});
+    await submit({get:k=>k==='mode'?mode:'Test',getAll:()=>['lead']});
+    assert.deepEqual(requests.map(r=>r.action),['create']);
+    assert.equal(requests[0].mode,mode);
+    assert.deepEqual(requests[0].people,['lead']);
+    assert.ok(!('notice' in requests[0]) && closed && refreshed);
+  }
+});
+
+test('team: recording notice opens the selected meeting through the materials action',async()=>{
+  const ui=load(), opened=[];
+  ui.name=id=>id;
+  ui.showMeetingMaterials=id=>opened.push(id);
+  ui.$=selector=>selector==='#team-calls'?{team:{base:ui.pcBase()}}:{close(){}};
+  const rows=['first','second'].map(id=>({id,actor:'other',members:[],topic:id,mode:'yes',status:'open',created:new Date().toISOString()}));
+  for(const compact of [true,false]){
+    const html=ui.teamCards({rows},compact);
+    for(const [,call,meeting] of html.matchAll(/data-call="(materials)" data-meeting="([^"]+)">Материалы встречи<\/button>/g))
+      await ui.teamClick({dataset:{call,meeting}});
+  }
+  assert.deepEqual(opened,['first','second','first','second']);
+  assert.doesNotMatch(ui.teamNotice(),/data-call/);
+  assert.doesNotMatch(ui.teamCards({rows:[{...rows[0],mode:'no'}]},true),/data-call="materials"/);
+});

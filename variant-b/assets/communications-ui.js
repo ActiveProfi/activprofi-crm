@@ -296,36 +296,39 @@ async function showMeetingMaterials(id) {
 }
 
 async function renderMeetingMaterials(id, data, request) {
+  const team=String(id).startsWith('team-');
+  const label=team?'Протокол совещания':'Потребности клиента';
   const sections = data.records.map((record,index) => {
     const content = meetingRecord(record,index);
-    if (!data.canEdit || !record.speakers?.length) return content;
+    if (team || !data.canEdit || !record.speakers?.length) return content;
     return content + `<details class="mt-record" data-roles="${index}">
       <summary>Уточнить роли для анализа${data.records.length > 1 ? ' · Запись ' + (index + 1) : ''}</summary>
       ${record.speakers.map(name => `<label class="field">${esc(name)}
         <select><option value="">По контексту</option><option>Клиент</option><option>Менеджер</option></select>
       </label>`).join('')}</details>`;
   }).join('');
-  const ready = data.records.some(r => r.transcript || r.summary);
+  const ready = data.records.some(r => r.transcript || (!team && r.summary));
   const initial = data.analysis || data.draft || '';
   const edit = data.canEdit && (ready || initial);
   const analysis = edit || initial ? `<section class="mt-analysis">
-    <div class="mt-report-head"><strong>Потребности клиента</strong>
+    ${team && edit && ready ? `<label class="field">Сеанс для протокола<select name="teamSession">${data.records.map((r,i)=>r.transcript?`<option value="${esc(r.key)}">Запись ${i+1}</option>`:'').join('')}</select></label>`:''}
+    <div class="mt-report-head"><strong>${label}</strong>
       ${edit ? '<button type="button" class="mt-link" id="meeting-edit">Редактировать</button>' : ''}
     </div>
     <div class="mt-report" tabindex="0">${meetingReport(initial)}</div>
-    ${edit ? `<textarea name="analysis" aria-label="Потребности клиента" maxlength="24000" hidden
-      placeholder="Добавьте потребности и договорённости"></textarea>
+    ${edit ? `<textarea name="analysis" aria-label="${label}" maxlength="24000" hidden
+      placeholder="${label}"></textarea>
       <div class="mt-report-meta"><span role="status"></span>
         <button type="button" class="mt-link" id="meeting-restore" hidden></button>
       </div>` : ''}
-    <div class="mt-report-actions"><button type="button" class="btn" id="meeting-copy">Копировать анализ</button></div>
+    <div class="mt-report-actions"><button type="button" class="btn" id="meeting-copy">${team?'Копировать протокол':'Копировать анализ'}</button></div>
     ${edit && ready ? '<button type="button" class="btn" id="meeting-ai" aria-live="polite"></button>' : ''}
   </section>` : '';
   modal('Материалы встречи', '<div class="mt-content">' +
     (sections || '<p class="mt-loading mt-waiting" role="status">После завершения встречи Яндекс обрабатывает запись, расшифровку и ИИ-конспект. По мере готовности материалы автоматически появятся в CRM. Это окно можно закрыть.</p>') + analysis + '</div>',
-    edit ? 'Сохранить анализ' : '', async fd => {
+    edit ? (team?'Сохранить протокол':'Сохранить анализ') : '', async fd => {
       const analysis = fd.get('analysis');
-      if (!analysis.trim() && !confirm('Удалить анализ потребностей клиента и ИИ-черновик? Это действие нельзя отменить.')) return false;
+      if (!analysis.trim() && !confirm(team?'Удалить протокол совещания и черновик?':'Удалить анализ потребностей клиента и ИИ-черновик? Это действие нельзя отменить.')) return false;
       const version = data.version;
       await request({action:'save', analysis, version});
       if (!form.isConnected || !dialog.open || data.version !== version) return false;
@@ -341,7 +344,7 @@ async function renderMeetingMaterials(id, data, request) {
   const dialog = $('#modal');
   form.querySelector('button')?.focus({preventScroll:true});
   const field = form.elements.analysis;
-  const refreshDiagram = mountDiagram(form, dialog, id, data, field, presaleApi);
+  const refreshDiagram = team ? ()=>{} : mountDiagram(form, dialog, id, data, field, presaleApi);
   const button = form.querySelector('#meeting-ai');
   const preview = form.querySelector('.mt-report');
   const toggle = form.querySelector('#meeting-edit');
@@ -354,7 +357,7 @@ async function renderMeetingMaterials(id, data, request) {
       const text = field ? field.value : initial;
       const report = text.split(/\r?\n/).filter(line => !isMeetingSource(line)).join('\n');
       await navigator.clipboard.writeText(report);
-      toast('Анализ скопирован');
+      toast(team?'Протокол скопирован':'Анализ скопирован');
     } catch { toast('Браузер запретил копирование'); }
   };
   function updateReport() {
@@ -362,7 +365,7 @@ async function renderMeetingMaterials(id, data, request) {
     const filled = Boolean(value.trim());
     const saved = value === data.analysis && filled;
     const draft = value === data.draft && filled;
-    status.textContent = saved ? 'Анализ сохранён' : draft ? 'Черновик автоматически сохранён'
+    status.textContent = saved ? (team?'Протокол сохранён':'Анализ сохранён') : draft ? 'Черновик автоматически сохранён'
       : value || initial ? 'Есть несохранённые изменения' : '';
     status.classList.toggle('mt-saved', saved || draft);
     copy.hidden = !filled;
@@ -371,7 +374,7 @@ async function renderMeetingMaterials(id, data, request) {
     toggle.textContent = field.hidden ? 'Редактировать' : 'Просмотр';
     if (button && !button.disabled) {
       const repeat = Boolean(filled || data.analysis || data.draft);
-      button.textContent = repeat ? 'Проанализировать повторно' : 'Выявить потребности клиента';
+      button.textContent = team ? 'Сформировать протокол совещания' : repeat ? 'Проанализировать повторно' : 'Выявить потребности клиента';
       button.classList.toggle('primary', !repeat);
     }
   }
@@ -417,7 +420,7 @@ async function renderMeetingMaterials(id, data, request) {
   async function displayAnalysis(pending) {
     button.disabled = submit.disabled = restore.disabled = toggle.disabled = field.readOnly = true;
     button.setAttribute('aria-busy','true');
-    button.textContent = 'Анализируем встречу…';
+    button.textContent = team?'Формируем протокол…':'Анализируем встречу…';
     try {
       const result = await pending;
       if (!form.isConnected || !dialog.open || result.version <= data.version) return;
@@ -440,7 +443,7 @@ async function renderMeetingMaterials(id, data, request) {
       const record = data.records[section.dataset.roles];
       roles[record.key] = Array.from(section.querySelectorAll('select'), select => select.value);
     }
-    const pending = request({action:'analyze', roles, version:data.version});
+    const pending = request({action:'analyze', roles, version:data.version,key:form.querySelector('[name=teamSession]')?.value});
     pendingMeetingAnalyses.set(id, pending);
     return displayAnalysis(pending);
   };

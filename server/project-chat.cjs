@@ -291,6 +291,37 @@ function clientPending(db, state, actor, project, bot) {
   return events.slice(lastMine + 1).filter(event => event.fromClient);
 }
 
+// Shared projection for the dashboard and the CRM bell. Never return room URLs.
+function meetingInvites(db, userId, state) {
+  const rows=db.all(`SELECT m.id,m.actor,m.project,m.topic,m.created,m.mode,m.status,t.hidden_at,
+    EXISTS(SELECT 1 FROM notifications n WHERE n.user_id=t.employee AND n.kind='team-meeting'
+      AND n.ref_id=m.id AND n.read_at='') AS unread
+    FROM team_meetings m JOIN team_meeting_members t ON t.meeting=m.id
+    WHERE t.employee=? AND m.actor<>? AND m.status='open'`,
+    userId,userId);
+  if (!rows.length) return [];
+  if (!state) {
+    state=store.load(db);
+    upgradeInPlace(state);
+  }
+  const user=state.users.find(u=>u.id===userId);
+  if (!user || user.accountDisabled || user.active===false) return [];
+  const allowed=new Map();
+  return rows.flatMap(row=>{
+    if (!allowed.has(row.project)) {
+      const project=M.project(state,row.project);
+      allowed.set(row.project,project && discussionAccess(db,state,user,project) ? project : null);
+    }
+    const project=allowed.get(row.project);
+    if (!project) return [];
+    const mode=row.mode==='yes'?'С записью':'Без записи';
+    const action='Подключиться';
+    return [{projectId:project.id,title:project.title || 'Проект',chat:'meeting',chatLabel:'Видеовстреча · '+mode,
+      author:state.users.find(u=>u.id===row.actor)?.name || 'Сотрудник',preview:row.topic,at:row.created,
+      messageId:row.id,action,hidden:!!row.hidden_at,unanswered:row.unread,fullProject:M.canProject(state,user,project.id)}];
+  });
+}
+
 function inbox(db, user, ctx = {}) {
   const {state, actor} = snapshot(db, user);
   const names = new Map((state.users || []).map(item => [item.id, item.name || 'Сотрудник']));
@@ -328,6 +359,7 @@ function inbox(db, user, ctx = {}) {
       });
     }
   }
+  items.push(...meetingInvites(db, actor.id, state).filter(item=>!item.hidden));
   items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
   return {total: items.reduce((sum, item) => sum + item.unanswered, 0), projects: new Set(items.map(item => item.projectId)).size, items};
 }
@@ -519,4 +551,4 @@ function markClientRead(db, user, projectId, ctx = {}) {
   return {ok: true};
 }
 
-module.exports = {readState, discussion, postDiscussion, deleteDiscussion, markDiscussionRead, summary, clientChat, sendTelegram, sendMail, markClientRead, discussionAccess, clientRights, mentionsIn, inbox};
+module.exports = {meetingInvites, readState, discussion, postDiscussion, deleteDiscussion, markDiscussionRead, summary, clientChat, sendTelegram, sendMail, markClientRead, discussionAccess, clientRights, mentionsIn, inbox};

@@ -141,8 +141,8 @@ test('013 chat files: snapshot, restore, update twice and reject missing bytes',
   try {
     migrate(db);
     populate(db);
-    db.exec(`DROP TABLE diagram_status_log; DROP TABLE meeting_diagrams;
-      DELETE FROM schema_migrations WHERE id IN ('014-meeting-diagrams','015-diagram-status');`);
+    db.exec(`DROP TABLE team_meeting_members; DROP TABLE team_meetings; DROP TABLE diagram_status_log; DROP TABLE meeting_diagrams;
+      DELETE FROM schema_migrations WHERE id IN ('014-meeting-diagrams','015-diagram-status','016-team-meetings','017-invite-visibility','018-team-recording-notice');`);
     db.run("INSERT INTO chat_files VALUES (?, 'team','p','','sample','text/plain',3,'u','now')", id);
     assert.throws(() => checkReady(db));
   } finally { db.close(); }
@@ -152,7 +152,7 @@ test('013 chat files: snapshot, restore, update twice and reject missing bytes',
     const current = openDatabase(file);
     try {
       checkReady(current);
-      assert.equal(current.get('SELECT count(*) AS n FROM schema_migrations').n, 15);
+      assert.equal(current.get('SELECT count(*) AS n FROM schema_migrations').n, 18);
       assert.equal(current.get('SELECT id FROM chat_files').id, id);
     } finally { current.close(); }
     if (i) continue;

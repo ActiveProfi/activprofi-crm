@@ -482,6 +482,24 @@ function applyMigrations(db) {
   CREATE INDEX IF NOT EXISTS diagram_log_version ON diagram_status_log(meeting,version,id)`);
   db.run('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)',
     '015-diagram-status', new Date().toISOString());
+  db.exec(`CREATE TABLE IF NOT EXISTS team_meetings(
+    id TEXT PRIMARY KEY, project TEXT NOT NULL, actor TEXT NOT NULL, operation TEXT NOT NULL,
+    topic TEXT NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL, created TEXT NOT NULL,
+    confirmed TEXT DEFAULT '', room TEXT UNIQUE, link TEXT, materials TEXT DEFAULT '{}',
+    analysis TEXT DEFAULT '', analysis_draft TEXT DEFAULT '', version INTEGER DEFAULT 0,
+    UNIQUE(actor,operation));
+    CREATE INDEX IF NOT EXISTS team_history ON team_meetings(project,created);
+    CREATE TABLE IF NOT EXISTS team_meeting_members(
+      meeting TEXT REFERENCES team_meetings(id), employee TEXT, answer TEXT DEFAULT '',
+      decided TEXT, policy TEXT DEFAULT 'v1', PRIMARY KEY(meeting,employee));
+    CREATE INDEX IF NOT EXISTS team_invites ON team_meeting_members(employee,meeting);`);
+  db.run("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",'016-team-meetings',new Date().toISOString());
+  if (!db.all('PRAGMA table_info(team_meeting_members)').some(c=>c.name==='hidden_at'))
+    db.exec("ALTER TABLE team_meeting_members ADD COLUMN hidden_at TEXT NOT NULL DEFAULT ''");
+  db.run("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",'017-invite-visibility',new Date().toISOString());
+  if (!db.all('PRAGMA table_info(team_meeting_members)').some(c=>c.name==='informed_at'))
+    db.exec("ALTER TABLE team_meeting_members ADD COLUMN informed_at TEXT");
+  db.run("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)",'018-team-recording-notice',new Date().toISOString());
 }
 
 function verifyTelemost(db) {

@@ -24,6 +24,8 @@ function recordingRetentionDays(value) {
 function config() {
   loadEnv();
   return {
+    teamDemo: process.env.TEAM_DEMO==='1' && process.env.HOST==='127.0.0.1' && !process.env.TELEMOST_OAUTH_TOKEN,
+    teamAi: process.env.TEAM_AI==='1',
     host: process.env.HOST || '127.0.0.1',
     port: Number(process.env.PORT || 3212),
     databasePath: process.env.DATABASE_PATH || path.resolve(process.cwd(), 'data', 'crm.sqlite'),

@@ -545,8 +545,9 @@ test('A-02: assigned presale keeps client meeting, admin sees project, fallback 
     seen.push(JSON.parse(options.body).messages[1].text);
     if (revoke) {
       const state = store.load(app.db);
-      state.users.find(u => u.id === 'ps').active = false;
-      store.save(app.db, state);
+      // CRM-06: disabling lead distribution does not revoke a session.
+      const user = state.users.find(u => u.id === 'ps');
+      app.db.run('UPDATE users SET data = ? WHERE id = ?', JSON.stringify({...user, accountDisabled:true}), user.id);
       return {ok:false,status:503,text:async () => ''};
     }
     return {ok:true, status:200, text:async () => {

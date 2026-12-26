@@ -55,11 +55,13 @@ function pcDiscussionFeed(data) {
 function pcDiscussionHtml(data) {
   const me = u().id;
   const chips = data.people.filter(person => person.id !== me && person.login).map(person => `<button type="button" class="pc-chip" data-pc="mention" data-login="${esc(person.login)}" title="${esc(person.roleLabel)}">@${esc(person.login)} <small>${esc(person.name)}</small></button>`).join('');
-  return `<div class="pc-feed" id="pc-feed">${pcDiscussionFeed(data)}</div>
+  return `<div class="team-layout"><div id="team-calls" aria-label="Видеовстречи"></div>
+    <section class="team-thread"><div class="team-heading"><h3>Переписка</h3>
+      <button type="button" class="btn team-expand" data-call="expand">Видеовстречи</button></div><div class="pc-feed" id="pc-feed">${pcDiscussionFeed(data)}</div>
     <form id="pc-discussion-form" class="pc-form"><label class="field">Сообщение для команды<textarea name="text" rows="3" maxlength="4000" placeholder="Что обсудить с командой? Чтобы позвать коллегу, напишите @логин или нажмите на имя ниже"></textarea></label>
     ${chips ? `<div class="pc-chips"><span class="muted">Позвать:</span>${chips}</div>` : ''}
     ${typeof ChatFiles !== 'undefined' ? ChatFiles.pickerHtml('pc-disc') : ''}
-    <div class="pc-actions"><span class="muted">Ctrl+Enter — отправить. Упомянутому придёт уведомление.</span><button class="btn primary" type="submit">Отправить команде</button></div></form>`;
+    <div class="pc-actions"><span class="muted">Ctrl+Enter — отправить. Упомянутому придёт уведомление.</span><button class="btn primary" type="submit">Отправить команде</button></div></form></section></div>`;
 }
 
 function pcSignature(items) {
@@ -83,7 +85,10 @@ function pcRenderDiscussion(data, keepForm) {
 }
 
 async function pcLoadDiscussion(keep) {
-  const data = await pcApi(pcBase() + '/discussion');
+  const base=pcBase();
+  const data = await pcApi(base + '/discussion');
+  if(base!==pcBase()) return;
+  if(typeof teamRefresh==='function') teamRefresh(base).catch(e=>toast(e.message));
   const signature = pcSignature(data.messages);
   if (keep && signature === pcState.sig.discussion) return;
   pcState.sig.discussion = signature;
@@ -298,6 +303,12 @@ document.addEventListener('click', event => {
   if (!button) return;
   event.preventDefault();
   const kind = button.dataset.pc;
+  if (kind === 'hide-invite') {
+    button.disabled=true;
+    teamRequest('/api/projects/'+encodeURIComponent(button.dataset.id),{action:'hide',id:button.dataset.msg})
+      .then(()=>pcLkRefresh()).catch(e=>{ button.disabled=false; toast(e.message); });
+    return;
+  }
   if (kind === 'open-chat') { pcOpenChat(button.dataset.id, button.dataset.full === '1', button.dataset.chat || 'internal', button.dataset.msg || ''); return; }
   if (kind === 'mention') {
     const box = $('#pc-discussion-form textarea');
@@ -391,12 +402,18 @@ const pcLk = {data: null, sig: ''};
 
 function pcLkRowsHtml(data) {
   const items = (data && data.items) || [];
-  return items.map(item => `<button type="button" class="pc-lk-row" data-pc="open-chat" data-id="${esc(item.projectId)}" data-full="${item.fullProject ? '1' : '0'}" data-chat="${esc(item.chat || 'internal')}" data-msg="${esc(item.messageId || '')}">
-      <span class="pc-lk-main"><strong>${esc(item.title)}</strong><span class="pc-lk-forYou">для вас сообщение без ответа</span>${item.mentioned ? '<span class="pc-lk-mention">вас упомянули</span>' : ''}<span class="pc-lk-chat">${esc(item.chatLabel || 'Внутренний чат (сотрудники)')}</span><span class="pc-lk-text"><b>${esc(item.author)}:</b> ${esc(item.preview)}</span></span>
-      <span class="pc-lk-side"><time>${esc(pcWhen(item.at))}</time><b class="pc-lk-count" title="Сообщений без ответа">${item.unanswered ?? item.unread ?? 0}</b></span></button>`).join('');
+  return items.map(item => {
+    const meeting=item.chat==='meeting';
+    const count=item.unanswered ?? item.unread ?? 0;
+    const read=meeting && !count;
+    const row=`<button type="button" class="pc-lk-row" data-pc="open-chat" data-id="${esc(item.projectId)}" data-full="${item.fullProject ? '1' : '0'}" data-chat="${esc(item.chat || 'internal')}" data-msg="${esc(item.messageId || '')}">
+      <span class="pc-lk-main"><strong>${esc(item.title)}</strong><span class="pc-lk-forYou">${meeting?esc(item.action):'для вас сообщение без ответа'}</span>${item.mentioned ? '<span class="pc-lk-mention">вас упомянули</span>' : ''}<span class="pc-lk-chat">${esc(item.chatLabel || 'Внутренний чат (сотрудники)')}</span><span class="pc-lk-text"><b>${esc(item.author)}:</b> ${esc(item.preview)}</span></span>
+      <span class="pc-lk-side"><time>${esc(pcWhen(item.at))}</time>${read?'':`<b class="pc-lk-count" title="${meeting?'Приглашение':'Сообщений без ответа'}">${count}</b>`}</span></button>`;
+    return read ? `<div class="pc-invite-read">${row}<button type="button" class="link" data-pc="hide-invite" data-id="${esc(item.projectId)}" data-msg="${esc(item.messageId)}">Скрыть</button></div>` : row;
+  }).join('');
 }
 
-const PC_LK_HINT = 'Нажмите на проект — откроется нужный чат, сообщение будет подсвечено. Отметка снимается, когда вы сами ответите в этом чате.';
+const PC_LK_HINT = 'Нажмите на проект — откроется нужный чат, сообщение будет подсвечено. Сообщение снимается после ответа, приглашение — при переходе в Телемост. Скрытые встречи доступны в чате проекта.';
 
 function pcLkHtml(data) {
   return `<section class="panel pc-lk" id="pc-lk"><div class="panel-head"><h2>Мои сообщения${data && data.total ? ` <b class="tg-count">${data.total}</b>` : ''}</h2><small class="muted">Чаты проектов</small></div>
@@ -450,7 +467,8 @@ function pcLkBadgeOne(button, total) {
 
 function pcOpenChat(id, full, chat = 'internal', messageId = '') {
   projectId = id;
-  pcState.jump = messageId ? {chat, id: String(messageId)} : null;
+  pcState.invite = chat==='meeting' ? {project:id,id:messageId} : null;
+  pcState.jump = messageId && !pcState.invite ? {chat, id: String(messageId)} : null;
   if (chat === 'client' && full) { projectTab = 'clientchat'; go('project'); return; }
   if (full) { projectTab = 'discussions'; go('project'); }
   else go('team-chat');
@@ -584,4 +602,228 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     pcGroupAction('check', '').catch(() => {});
   }
+});
+
+// Внутренние встречи. Обновляем только панель, сохраняя ввод в чате.
+let teamSequence=0;
+function teamNotice(id) {
+  const materials=id
+    ? `<button type="button" class="team-materials-link" data-call="materials" data-meeting="${esc(id)}">Материалы встречи</button>`
+    : 'Материалы';
+  return `<div class="team-recording" data-notice="recording-v1"><b>Встреча записывается.</b> Телемост подготовит расшифровку и конспект. ${materials} доступны приглашённым сотрудникам проекта.</div>`;
+}
+function teamRequest(base,body) {
+  return pcApi(base+'/meetings',{method:'POST',body});
+}
+function teamButton(action,title,id='',primary=false) {
+  return `<button type="button" class="btn ${primary?'primary':''}" data-call="${action}" data-meeting="${esc(id)}">${title}</button>`;
+}
+function teamCards(data,compact=false) {
+  const labels={pending:'Не начата',creating:'Создание · проверьте результат перед повтором',unknown:'Требуется проверка в Телемосте',
+    open:'Можно подключиться',ended:'Завершена',cancelled:'Отменена',blocked:'Запись отклонена или согласие отозвано'};
+  return data.rows.map(r=>{
+    const owner=r.actor===u().id && data.manage;
+    const record=r.mode==='yes';
+    const pending=r.status==='pending';
+    const open=r.status==='open';
+    const active=open||r.status==='ended';
+    const actions=[];
+    const add=(a,t,primary)=>actions.push(teamButton(a,t,r.id,primary));
+    const notice=record && (open || (pending && owner)) ? teamNotice(open?r.id:null) : '';
+    if(pending && owner) add('start','Подключиться',true);
+    if(open) add('join','Подключиться',true);
+    if(active && record) add('materials',r.ready?'Материалы':'Проверить материалы');
+    if(owner && (pending||open)) add('end',open?'Завершить':'Отменить');
+    if(compact) {
+      const response=open || (pending && owner) ? actions[0] : '';
+      return `<article class="team-card" data-room="${esc(r.id)}">
+        ${notice}
+        <small class="team-status ${open?'available':''}">${labels[r.status]}</small>
+        <strong>${esc(r.topic)}</strong>
+        <small>${esc(name(r.actor))} · ${esc(pcWhen(r.created))} · ${record?'С записью':'Без записи'}</small>
+        <div class="actions">${response || ''}<button type="button" class="btn" aria-label="Подробнее о встрече" data-call="details" data-meeting="${esc(r.id)}">•••</button></div>
+      </article>`;
+    }
+    return `<article class="kp-card team-card"><strong>${esc(r.topic)}</strong>
+      <small>${esc(new Date(r.created).toLocaleString('ru'))} · ${esc(name(r.actor))} · ${record?'С записью':'Без записи'} · ${labels[r.status]}</small>
+      <small>Участники · ${r.members.map(m=>esc(name(m.employee))).join(', ')}</small>
+      ${notice}
+      <div class="actions">${actions.join('')}</div></article>`;
+  }).join('')||'<p class="muted">Встреч пока нет</p>';
+}
+async function teamRefresh(base) {
+  const seq=++teamSequence;
+  const invite=pcState.invite?.project===projectId?pcState.invite:null;
+  const focus=invite?.id || $('#team-calls')?.team?.focus;
+  const data=await teamRequest(base,{action:'list',focus});
+  const el=$('#team-calls');
+  if(!el||seq!==teamSequence||base!==pcBase()) return;
+  const layout=el.parentElement;
+  const key='team-fold:'+u().id;
+  if(!el.team) {
+    let folded;
+    try { folded=localStorage.getItem(key); } catch {}
+    layout.classList.toggle('folded',folded==='1'||(!folded&&!data.rows.length));
+  }
+  const live=data.rows.filter(r=>['pending','open','creating','unknown'].includes(r.status))
+    .sort((a,b)=>Number(b.status==='pending')-Number(a.status==='pending'));
+  const past=data.rows.filter(r=>!live.includes(r));
+  layout.querySelector('.team-expand').textContent='Видеовстречи';
+  const html=`<div class="team-heading"><h3>Видеовстречи</h3>
+    <button class="btn" type="button" data-call="fold" aria-label="Свернуть встречи">‹</button></div>
+    ${data.manage?teamButton('create','Создать встречу','',true):''}
+    ${live.length?teamCards({...data,rows:live},true):'<p class="muted">Нет активных встреч</p>'}
+    <button class="team-history" type="button" data-call="history">История встреч <span>›</span></button>
+    ${past.slice(0,5).map(r=>`<button type="button" class="team-past" data-call="details" data-meeting="${esc(r.id)}"><b>${esc(r.topic)}</b><small>${esc(pcWhen(r.created))}</small></button>`).join('')}
+    ${data.more||past.length>5?teamButton('history','Все встречи'):''}
+    ${data.demo?'<small class="team-demo">Локальная демонстрация</small>':''}`;
+  if(el.rendered!==html) { const top=el.scrollTop; el.innerHTML=html; el.scrollTop=top; el.rendered=html; }
+  el.team={base,data,key,focus};
+  if(invite && pcState.invite===invite) {
+    pcState.invite=null;
+    await teamRequest(base,{action:'invitation',id:invite.id});
+    pcLkRefresh(true).catch(()=>{});
+    if(!el.isConnected || base!==pcBase()) return;
+    layout.classList.remove('folded');
+    layout.classList.add('expanded');
+    const card=Array.from(el.querySelectorAll('[data-room]')).find(card=>card.dataset.room===invite.id);
+    card?.querySelector('[data-call=join]')?.focus({preventScroll:true});
+    card?.scrollIntoView({block:'center'});
+  }
+}
+async function teamHistory(base) {
+  modal('История встреч',`<div class="team-filters">
+    <input type="search" placeholder="Поиск по теме или организатору" aria-label="Поиск встреч">
+    <input type="date" aria-label="Дата встречи">
+    <select aria-label="Режим записи"><option value="">Все встречи</option><option value="yes">С записью</option><option value="no">Без записи</option></select>
+    </div><div id="team-results"></div><button type="button" class="btn" id="team-more">Показать ещё</button>`,'');
+  const results=$('#team-results'), more=$('#team-more');
+  const [query,date,mode]=$('.team-filters').children;
+  let generation=0;
+  async function load(reset) {
+    const seq=++generation;
+    if(reset) results.replaceChildren();
+    more.disabled=true;
+    more.hidden=false;
+    more.textContent='Загрузка…';
+    try {
+      let found=0;
+      do {
+        const offset=reset?0:Number(more.dataset.offset);
+        reset=false;
+        const data=await teamRequest(base,{action:'list',offset});
+        if(seq!==generation || !results.isConnected || base!==pcBase()) return;
+        more.dataset.offset=offset+data.rows.length;
+        more.hidden=!data.more;
+        const rows=data.rows.filter(r=>(!mode.value||mode.value===r.mode) &&
+          (!date.value||new Date(r.created).toLocaleDateString('sv-SE')===date.value) &&
+          (r.topic+' '+name(r.actor)).toLowerCase().includes(query.value.trim().toLowerCase()));
+        if(rows.length) results.insertAdjacentHTML('beforeend',teamCards({...data,rows}));
+        found+=rows.length;
+      } while(!more.hidden && !found);
+      if(!results.children.length) results.textContent='Встреч не найдено';
+    } catch(e) { toast(e.message); }
+    finally { if(seq===generation) { more.disabled=false; more.textContent='Показать ещё'; } }
+  }
+  let timer;
+  $('.team-filters').oninput=()=>{clearTimeout(timer); timer=setTimeout(()=>load(true),250)};
+  more.onclick=()=>load(false);
+  return load(true);
+}
+// Reserve a tab during the click, before the asynchronous room request.
+async function teamConnect(base,data,request) {
+  const tab=data.demo ? null : window.open('about:blank','_blank');
+  try {
+    if(tab) {
+      tab.opener=null;
+      tab.document.title='Подключение к Телемосту';
+      tab.document.body.textContent='Подключаемся к Телемосту…';
+    }
+    const id=request.id;
+    if(request.action==='start') {
+      await teamRequest(base,{action:'start',id});
+    }
+    const result=await teamRequest(base,{action:'join',id,notice:request.notice});
+    if(result.demo) {
+      tab?.close();
+      modal('Телемост · локальная проверка','<p>Доступ подтверждён. Внешнее подключение отключено. Закройте окно, чтобы вернуться в чат.</p>','');
+    } else if(tab) {
+      if(!tab.closed) tab.location.replace(result.url);
+    } else {
+      window.location.assign(result.url);
+    }
+  } catch(error) {
+    tab?.close();
+    throw error;
+  } finally {
+    if(base===pcBase()) teamRefresh(base).catch(()=>{});
+    pcLkRefresh(true).catch(()=>{});
+  }
+}
+
+function teamCreate(base,data) {
+  const operation=crypto.randomUUID();
+  modal('Видеовстреча в проекте',`<label class="field">Тема<input required maxlength="120" name="topic" autocomplete="off"></label>
+    <p>Организатор · ${esc(name(u().id))}</p><strong>Пригласить сотрудников</strong>
+    <div class="team-people">${data.people.filter(a=>a.id!==u().id).map(a=>`<label class="member-choice"><input type="checkbox" name="people" value="${esc(a.id)}">${esc(a.name)}</label>`).join('')}</div>
+    <label class="field">Режим<select name="mode"><option value="no">Без записи</option><option value="yes">С записью</option></select></label>
+    <div id="team-notice" hidden>${teamNotice()}</div>`,'Создать встречу',async fd=>{
+      if(base!==pcBase()) throw Error('Проект изменился');
+      try {
+        await teamRequest(base,{action:'create',operation,topic:fd.get('topic'),people:fd.getAll('people'),mode:fd.get('mode')});
+      } finally {
+        if(base===pcBase()) teamRefresh(base).catch(()=>{});
+        pcLkRefresh(true).catch(()=>{});
+      }
+      if(form.isConnected) $('#modal').close();
+      return false;
+    });
+  const form=$('#modal-form');
+  form.onchange=()=>{
+    const record=form.elements.mode.value==='yes';
+    $('#team-notice').hidden=!record;
+  };
+}
+async function teamClick(button) {
+  const panel=$('#team-calls');
+  if(!panel?.team || panel.team.base!==pcBase()) return;
+  const {base,data,key}=panel.team;
+  const {call:action,meeting:id}=button.dataset;
+  if(action==='fold'||action==='expand') {
+    const layout=panel.parentElement;
+    const folded=action==='fold';
+    layout.classList.toggle('folded',folded);
+    layout.classList.toggle('expanded',!folded);
+    try { localStorage.setItem(key,folded?'1':'0'); } catch {}
+    layout.querySelector(folded?'.team-expand':'[data-call=fold]').focus();
+    return;
+  }
+  if(action==='details') {
+    const row=data.rows.find(r=>r.id===id);
+    if(row) modal('Видеовстреча',teamCards({...data,rows:[row]}),'');
+    return;
+  }
+  if(action==='create') return teamCreate(base,data);
+  if(action==='history') return teamHistory(base);
+  if(action==='materials') {
+    $('#modal').close();
+    return showMeetingMaterials(id);
+  }
+  if(action==='end'&&!confirm('Закрыть вход из CRM? Комнату Телемоста нужно закрыть отдельно.')) return;
+  if(action==='join'||action==='start') {
+    const form=$('#modal-form');
+    const notice=button.closest('.team-card')?.querySelector('[data-notice]')?.dataset.notice;
+    await teamConnect(base,data,{action,id,notice});
+    if(form?.isConnected) $('#modal').close();
+    return;
+  }
+  await teamRequest(base,{action,id});
+  $('#modal').close();
+  await teamRefresh(base);
+}
+if(typeof document!=='undefined') document.addEventListener('click',event=>{
+  const button=event.target.closest?.('[data-call]');
+  if(!button || button.disabled) return;
+  button.disabled=true;
+  teamClick(button).catch(e=>{toast(e.message);teamRefresh(pcBase()).catch(()=>{});}).finally(()=>button.disabled=false);
 });

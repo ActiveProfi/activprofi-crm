@@ -1023,6 +1023,12 @@ async function route(req, res, db, cfg) {
   }
 
   // Чаты проекта: «Обсуждение» (внутреннее) и «Чат с клиентом».
+  const team = pathname.match(/^\/api\/projects\/([^/]+)\/meetings$/);
+  if (team && method === 'POST') {
+    const body = await readJson(req, 16384);
+    return send(res, 200, await require('./team-meetings.cjs').handle(db,cfg,
+      () => requireUser(db, req).user, decodeURIComponent(team[1]), body));
+  }
   const chatMatch = pathname.match(/^\/api\/projects\/([^/]+)\/(chat-summary|discussion|client-chat)(?:\/([^/]+)(?:\/([^/]+))?)?$/);
   if (chatMatch) {
     const session = requireUser(db, req);
@@ -1095,7 +1101,7 @@ async function route(req, res, db, cfg) {
   if (materials && method === 'POST') {
     const session = requireUser(db, req);
     const input = await readJson(req, 128 * 1024);
-    return send(res, 200, await telemostMaterials.materials(db, cfg, session.user, decodeURIComponent(materials[1]), input || {}));
+    return send(res, 200, await telemostMaterials.materials(db, {...cfg,teamCurrent:()=>requireUser(db,req).user}, session.user, decodeURIComponent(materials[1]), input || {}));
   }
   const meeting = pathname.match(/^\/api\/clients\/([^/]+)\/telemost$/);
   if (meeting && method === 'POST') {
@@ -1198,6 +1204,14 @@ function start(overrides = {}) {
     server.once('error', reject);
     server.listen(cfg.port, cfg.host, () => {
       const port = server.address().port;
+      try {
+        require('./team-meetings.cjs').recoverInterrupted(db);
+      } catch (error) {
+        server.close();
+        db.close();
+        reject(error);
+        return;
+      }
       const stopMaterials = telemostMaterials.start(db, cfg);
       resolve({
         server, db, cfg: {...cfg, port}, port, telegram, sipuni, radist, exposure, inbox,

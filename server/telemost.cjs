@@ -30,7 +30,7 @@ function register(db, item, choice) {
   item.telemostDecision = choice;
 }
 
-async function createRoom(ctx, ownerId, record = false) {
+function roomOptions(ctx, ownerId, record) {
   if (!ctx.telemostToken) throw new HttpError(400, 'Не задан TELEMOST_OAUTH_TOKEN. Вставьте ссылку вручную.');
   const body = {waiting_room_level: 'PUBLIC', is_auto_cloud_recording_enabled: record};
   if (record) body.is_auto_summarization_enabled = true;
@@ -44,6 +44,11 @@ async function createRoom(ctx, ownerId, record = false) {
       body.cohosts = [{email}];
     }
   }
+  return body;
+}
+
+async function createRoom(ctx, ownerId, record = false) {
+  const body = roomOptions(ctx, ownerId, record);
   const call = async () => {
     try {
       const response = await (ctx.telemostFetch || globalThis.fetch)(endpoint, {
@@ -145,4 +150,4 @@ async function deal(db, user, id, input, ctx) {
   return once(db, key, async () => ({href:await createRoom(ctx, client.ownerId, choice.mode === 'yes'), audit:choice}), save, choice);
 }
 
-module.exports = {MeetingError, deal, createRoom, once, decision, register, meetingAccountEnabled};
+module.exports = {roomOptions, MeetingError, deal, createRoom, once, decision, register, meetingAccountEnabled};
